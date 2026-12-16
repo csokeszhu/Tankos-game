@@ -1,0 +1,6 @@
+﻿# Godot import cache - rebuilt automatically on first start (Szoba_letrehozasa.bat / Inditas.bat)
+tank_game/.godot/
+tank_game/tools/_lite_tmp/
+*.tmp
+# the .pck barely compresses, the web server sends it raw
+web_build/index.pck.gz
