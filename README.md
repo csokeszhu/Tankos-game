@@ -1,4 +1,8 @@
-# Acélvihar v1.2.0 – mini World of Tanks-szerű játék (Godot 4.7)
+# Acélvihar v1.3.0 – mini World of Tanks-szerű játék (Godot 4.7)
+
+**Újdonság a v1.3.0-ban:** szerveren tárolt játékosprofilok (belépés névvel és jelszóval) és a **SZOBÁK**
+menü: bárki létrehozhat szobát, a többiek a listából vagy a meghívó linkkel csatlakoznak
+(lásd [Profilok és szobák](#profilok-és-szobák)).
 
 Harmadik személyű harckocsicsata nyolc tankkal (Pz.Kpfw. I–III, T-26 / BT-5 / T-28, valamint a
 különleges **Tiger I** és **T-34-85**), egy pályán, botok ellen és barátokkal, böngészőből.
