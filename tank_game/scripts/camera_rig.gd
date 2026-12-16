@@ -45,7 +45,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var sens := 0.0022 * Game.mouse_sensitivity
 		if sniper:
-			sens *= 1.6 / zoom
+			sens *= 1.6 / zoom * Game.sniper_sensitivity
 		yaw -= event.relative.x * sens
 		pitch += event.relative.y * sens
 		if sniper:

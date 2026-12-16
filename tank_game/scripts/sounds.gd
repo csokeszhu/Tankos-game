@@ -74,6 +74,7 @@ static func play3d(parent: Node, sname: String, pos: Vector3, vol := 0.0, pitch 
 		# Outside a battle/lobby scene (rare): keep the original one-shot node.
 		var legacy := AudioStreamPlayer3D.new()
 		legacy.stream = s
+		legacy.bus = "SFX"
 		legacy.volume_db = vol
 		legacy.pitch_scale = pitch
 		legacy.max_distance = max_dist
@@ -93,6 +94,7 @@ static func play3d(parent: Node, sname: String, pos: Vector3, vol := 0.0, pitch 
 	else:
 		p = voices.pop_back()
 	p.stream = s
+	p.bus = "SFX"
 	p.volume_db = vol
 	p.pitch_scale = pitch
 	p.max_distance = max_dist
@@ -112,6 +114,7 @@ static func play_ui(parent: Node, sname: String, vol := 0.0, pitch := 1.0) -> vo
 	if host == null:
 		var legacy := AudioStreamPlayer.new()
 		legacy.stream = s
+		legacy.bus = "SFX"
 		legacy.volume_db = vol
 		legacy.pitch_scale = pitch
 		parent.add_child(legacy)
@@ -127,6 +130,7 @@ static func play_ui(parent: Node, sname: String, vol := 0.0, pitch := 1.0) -> vo
 	else:
 		p = voices.pop_back()
 	p.stream = s
+	p.bus = "SFX"
 	p.volume_db = vol
 	p.pitch_scale = pitch
 	p.play()

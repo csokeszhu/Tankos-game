@@ -58,7 +58,12 @@ func _choose_goal() -> void:
 		return
 	if target and is_instance_valid(target) and target.alive:
 		var d := tank.global_position.distance_to(target.global_position)
-		var engage := 230.0 if tank.spec.id == "tiger" else 170.0
+		var engage := 170.0
+		match str(tank.spec.get("role", "medium")):
+			"heavy":
+				engage = 230.0
+			"scout":
+				engage = 280.0
 		if d > engage:
 			mode = "close_in"
 			goal = target.global_position
@@ -129,7 +134,8 @@ func _drive(dt: float) -> void:
 		var to_t := target.global_position - p
 		to_t.y = 0
 		var dist := to_t.length()
-		if tank.spec.id == "tiger":
+		var role := str(tank.spec.get("role", "medium"))
+		if role == "heavy":
 			# stop and angle the hull ~25-30 degrees towards the enemy
 			var want := atan2(-to_t.x, -to_t.z) + deg_to_rad(28.0) * strafe
 			var diff := wrapf(want - tank.rotation.y, -PI, PI)
@@ -141,8 +147,21 @@ func _drive(dt: float) -> void:
 				strafe = -strafe
 			_unstuck(dt, 0.0)
 			return
+		elif role == "scout":
+			# Fast scout: stay at long range, keep moving and disengage when crowded.
+			strafe_t -= dt
+			if strafe_t <= 0.0:
+				strafe_t = randf_range(3.0, 6.0)
+				strafe = -strafe if randf() < 0.5 else strafe
+			var side := Vector3(-to_t.z, 0, to_t.x).normalized() * strafe
+			var radial := to_t.normalized() * (1.0 if dist > 240.0 else (-1.0 if dist < 130.0 else 0.2))
+			dest = p + (side * 0.8 + radial).normalized() * 50.0
+			throttle = 1.0
+			var tr: Node = battle.terrain
+			if absf(dest.x) > tr.PLAY - 20.0 or absf(dest.z) > tr.PLAY - 20.0:
+				strafe = -strafe
 		else:
-			# T-34: keep moving, circle at medium range, flank the side
+			# Medium: keep moving, circle at medium range, flank the side
 			strafe_t -= dt
 			if strafe_t <= 0.0:
 				strafe_t = randf_range(4.0, 8.0)

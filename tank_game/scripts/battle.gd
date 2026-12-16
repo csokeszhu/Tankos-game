@@ -266,15 +266,24 @@ static func apply_quality(vp: Viewport, env: Environment, sun: DirectionalLight3
 
 func _singleplayer_config() -> Dictionary:
 	var n := Game.team_size
-	var other := "t34" if Game.selected_tank == "tiger" else "tiger"
+	var player_tank := Game.selected_tank
+	var player_loadout := Game.get_loadout(player_tank)
+	var allow_special := Game.is_special_tank(player_tank)
+	var average_level := float(Game.match_tier(player_tank))
 	var slots: Array = []
 	for team in 2:
 		var names: Array = Game.ALLY_NAMES.duplicate() if team == 0 else Game.ENEMY_NAMES.duplicate()
 		names.shuffle()
 		for i in n:
 			var is_pl := team == 0 and i == 0
-			slots.append({"team": team, "tank": Game.selected_tank if i % 2 == 0 else other,
-				"name": "Te" if is_pl else str(names[i % names.size()]), "peer": 1 if is_pl else 0})
+			if is_pl:
+				slots.append({"team": team, "tank": player_tank, "loadout": player_loadout,
+					"name": "Te", "peer": 1})
+				continue
+			var tank: String = Game.bot_tank_for_level(average_level, allow_special)
+			slots.append({"team": team, "tank": tank,
+				"loadout": Game.bot_loadout(tank, randf() < 0.3),
+				"name": str(names[i % names.size()]), "peer": 0})
 	return {"slots": slots, "difficulty": Game.difficulty}
 
 
@@ -300,7 +309,7 @@ func _spawn_teams() -> void:
 		t.idx = tanks.size()
 		t.owner_peer = int(s.peer)
 		add_child(t)
-		t.setup(str(s.tank), team, str(s.name), self, visual_world)
+		t.setup(str(s.tank), team, str(s.name), self, visual_world, s.get("loadout", {}))
 		t.global_position = pos
 		t.rotation.y = -PI / 2.0 if team == 0 else PI / 2.0
 		t.died.connect(_on_tank_died)
@@ -548,16 +557,51 @@ func _check_end() -> void:
 func _finish_team(winner: int, why: String) -> void:
 	if finished:
 		return
+	var stats := _collect_stats()
 	if mp and server:
-		Net.send_event("end", [winner, why])
+		Net.send_event("end", [winner, why, stats])
 		Net.battle_over()
-	_finish_local(winner, why)
+	_finish_local(winner, why, stats)
 
 
-func _finish_local(winner: int, why: String) -> void:
+## Authoritative per-tank combat statistics sent to every client at the end of the battle.
+func _collect_stats() -> Array:
+	var out: Array = []
+	for t: Tank in tanks:
+		out.append({
+			"tank": t.spec.id,
+			"damage": t.damage_dealt,
+			"assisted": t.assisted_damage,
+			"blocked": t.blocked_damage,
+			"kills": t.kills,
+			"shots": t.shots,
+			"capture_defense": t.capture_defense_points,
+			"hp": t.hp,
+			"max_hp": t.max_hp,
+		})
+	return out
+
+
+func _apply_stats(stats: Array) -> void:
+	for i in mini(stats.size(), tanks.size()):
+		var s: Dictionary = stats[i]
+		var t: Tank = tanks[i]
+		t.damage_dealt = float(s.get("damage", t.damage_dealt))
+		t.assisted_damage = float(s.get("assisted", t.assisted_damage))
+		t.blocked_damage = float(s.get("blocked", t.blocked_damage))
+		t.kills = int(s.get("kills", t.kills))
+		t.shots = int(s.get("shots", t.shots))
+		t.capture_defense_points = int(s.get("capture_defense", t.capture_defense_points))
+		t.hp = maxf(0.0, float(s.get("hp", t.hp)))
+		t.max_hp = maxf(1.0, float(s.get("max_hp", t.max_hp)))
+
+
+func _finish_local(winner: int, why: String, stats: Array = []) -> void:
 	if finished:
 		return
 	finished = true
+	if not stats.is_empty():
+		_apply_stats(stats)
 	var res := "draw" if winner < 0 else ("win" if winner == my_team else "lose")
 	var reason := "Lejárt az idő"
 	match why:
@@ -568,7 +612,19 @@ func _finish_local(winner: int, why: String) -> void:
 	result = res
 	for t: Tank in tanks:
 		t.frozen = true
-	Game.last_result = {"result": res, "reason": reason}
+	Game.last_reward = {}
+	var local_stats: Dictionary = {}
+	if player != null and stats.size() > player.idx:
+		local_stats = stats[player.idx]
+	elif player != null:
+		local_stats = {
+			"damage": player.damage_dealt, "assisted": player.assisted_damage,
+			"blocked": player.blocked_damage, "kills": player.kills, "shots": player.shots,
+			"capture_defense": player.capture_defense_points, "hp": player.hp, "max_hp": player.max_hp,
+		}
+	if player != null and not _reward_suppressed():
+		Game.battle_reward(player.spec.id, local_stats, res)
+	Game.last_result = {"result": res, "reason": reason, "reward": Game.last_reward}
 	print("RESULT ", res, " - ", reason, " time=", int(time), "s alive=", alive_count(0), ":", alive_count(1))
 	if hud == null:
 		# dedicated server: back to the lobby so the room owner can start the next battle
@@ -576,6 +632,11 @@ func _finish_local(winner: int, why: String) -> void:
 		return
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	hud.show_end(res, reason)
+
+
+func _reward_suppressed() -> bool:
+	return Game.bot_player or autotest or Game.dbg_has("no-reward") \
+		or OS.get_cmdline_user_args().has("--botplayer")
 
 
 # ============================================================================ shells & events
@@ -633,6 +694,19 @@ func on_shell_result(shooter: Tank, target: Tank, res: String, dealt: float, zon
 	shooter.hits += 1 if res == "pen" else 0
 	if res == "pen":
 		shooter.damage_dealt += dealt
+		if server:
+			# Spotting assistance for human allies who currently see the target.
+			for ally: Tank in tanks:
+				if ally == shooter or ally == target or not ally.alive or ally.owner_peer <= 0:
+					continue
+				if ally.team != shooter.team:
+					continue
+				if ally.global_position.distance_to(target.global_position) <= ally.spec.view_range \
+						and ally.can_see_point(target.global_position + Vector3.UP * 1.8):
+					ally.assisted_damage += dealt
+	else:
+		if server:
+			target.blocked_damage += shooter.spec.damage
 	if shooter == player:
 		match res:
 			"pen":
@@ -677,6 +751,8 @@ func on_tank_damaged(target: Tank, attacker: Tank, _amount: float) -> void:
 			var b: Vector3 = terrain.BASES[team]
 			if Vector2(target.global_position.x - b.x, target.global_position.z - b.z).length() < terrain.BASE_R:
 				capture[team] = maxf(0.0, capture[team] - 40.0)
+				if server and attacker != null and attacker.team != target.team:
+					attacker.capture_defense_points += 1
 	if attacker and attacker.team != target.team:
 		spotted[target.team][attacker] = time
 
@@ -686,7 +762,7 @@ func _on_tank_died(t: Tank, killer: Tank, ammo_rack: bool) -> void:
 		Net.send_event("die", [t.idx, killer.idx if killer else -1, ammo_rack])
 	var kname := killer.display_name if killer else "?"
 	var kc := Color(0.45, 0.95, 0.45) if killer and killer.team == my_team else Color(1.0, 0.4, 0.35)
-	kill_feed.append({"text": "%s (%s)  ⟶  %s (%s)" % [kname, killer.spec.name if killer else "", t.display_name, t.spec.name],
+	kill_feed.append({"text": "%s (%s)  ->  %s (%s)" % [kname, killer.spec.name if killer else "", t.display_name, t.spec.name],
 		"color": kc, "t": 8.0})
 	if kill_feed.size() > 6:
 		kill_feed.pop_front()
@@ -697,7 +773,7 @@ func _on_tank_died(t: Tank, killer: Tank, ammo_rack: bool) -> void:
 		add_message("KILŐVE: %s" % t.display_name, Color(1.0, 0.85, 0.3), 3.0)
 		camera_shake(0.3)
 	if t == player:
-		add_message("Megsemmisítettek. Nézd a csatát, vagy Esc → menü.", Color(1.0, 0.4, 0.35), 5.0)
+		add_message("Megsemmisítettek. Nézd a csatát, vagy Esc -> menü.", Color(1.0, 0.4, 0.35), 5.0)
 
 
 # ============================================================================ network: host side
@@ -876,7 +952,8 @@ func net_event(kind: String, d: Array) -> void:
 			var t: Tank = tanks[int(d[0])]
 			t.die(tanks[int(d[1])] if int(d[1]) >= 0 else null, bool(d[2]))
 		"end":
-			_finish_local(int(d[0]), str(d[1]))
+			var stats: Array = d[2] if d.size() > 2 else []
+			_finish_local(int(d[0]), str(d[1]), stats)
 
 
 func _dump_vis() -> void:

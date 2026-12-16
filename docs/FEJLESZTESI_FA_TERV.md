@@ -1,7 +1,8 @@
 # Fejlesztési fák, modulok, felület és célkereszt – részletes terv
 
-Állapot: **terv**. A 3D-modellek elkészültek (`tank_game/assets/tanks/`), a játékrendszerek még nem.
-Ez a dokumentum a [PROGRESSZIO_TERV.md](PROGRESSZIO_TERV.md) konkrét, megvalósítható változata.
+Állapot: **megvalósítva (v1.2.0)**. A 3D-modellek és a játékrendszerek is elkészültek.
+Ez a dokumentum a [PROGRESSZIO_TERV.md](PROGRESSZIO_TERV.md) konkrét változata; a megvalósítás
+részleteit és eltéréseit a [9. szakasz](#9-megvalósítási-jegyzetek) foglalja össze.
 
 **Döntések:**
 - két nemzet, egyenként 3 tank az 1–3. szinten;
@@ -63,7 +64,7 @@ Minden fás tanknak négy modulhelye van. A különleges tankoknak nincs modulju
 ## 3. Tankok és statisztikák
 
 A skála ugyanaz, mint a mostani játékban, ahol a Tiger I: 1500 hp, 220 sebzés, 165 mm átütés.
-A mezőnevek a `Game.TANKS`-éi.
+A mezőnevek a `Game.TANK_BASE` / `Game.MODULES` táblákéi.
 
 **Jelölések:**
 - *dmg*: sebzés;
@@ -223,7 +224,7 @@ A háromtornyos közepes harckocsi: egy 76 mm-es főtorony és két géppuskás 
 Testpáncél: 30/20/20/10. Hátramenet: 12 km/h. Lövegemelés: −6°/+25°.
 
 ### 3.7 Különleges tankok
-A **Tiger I** és a **T-34-85** a mostani statisztikáival marad (`Game.TANKS`), modul nélkül.
+A **Tiger I** és a **T-34-85** a mostani statisztikáival marad (`Game.TANK_BASE`), modul nélkül.
 - Ezüstszorzó ×1,25, mint a WoT prémium tankjainál.
 - Javítási szorzó ×4: a különleges tankkal nyerni sokat lehet, de vesztes csatában drágább.
 - A játékos döntése szerint nincs szintkorlát, ezért egy Pz I is kerülhet Tigris ellen. A lobbiban a tankok neve mellett a szintjük is látszik (I, II, III, ★).
@@ -424,15 +425,41 @@ A hat új tank a `tank_game/assets/tanks/<id>/` mappában van. Minden tankhoz ta
 A sziluettek valódi, méretarányos rajzokról mért méretekből készültek. A forrásokat és a mért adatokat lásd:
 [MODELL_REFERENCIAK.md](MODELL_REFERENCIAK.md).
 
-Amíg a modulrendszer nincs kész, a játék a `_2` / `_3` változatokat elrejti. A tankok fejlesztői teszthez így indíthatók:
-```
--- --battle --tank=pz3
-```
-A garázsban még nem jelennek meg.
+A modulfa a v1.2.0-ban elkészült: a `_2` / `_3` változatok közül a kiválasztott torony és löveg marad
+meg; a garázsban mind a hat új tank és a két különleges tank elérhető.
 
 ---
 
-## 9. Megvalósítási sorrend (következő lépések)
+## 9. Megvalósítási jegyzetek
+
+- **Adatmodell:** a régi `Game.TANKS` helyét a `scripts/tank_data.gd` `TANK_BASE` / `MODULES` táblái és a
+  `Game.build_spec(tank_id, loadout)` vették át. A `Tank` a kész specifikációt és a loadoutot kapja; a
+  modellben a kiválasztott `Turret` / `Turret_2` és `Barrel` / `Barrel_2` / `Barrel_3` csomópont marad meg.
+- **Szerepek:** `heavy` = Tiger I; `medium` = Pz II, Pz III, T-26, T-28, T-34-85; `scout` = Pz I, BT-5.
+  A Pz II és a T-26 megjelenített szerepe „könnyű harckocsi”, a botok mégis a közepes viselkedést kapják.
+- **Profil:** a terv mintájához képest `researched_tanks` lista és mind a nyolc tank bejegyzése szerepel a
+  `tanks` szótárban; a kikutatott és megvásárolt állapotot a `researched` / `bought` listák, a felszerelést a
+  `loadout` tárolja. A szabad XP-t a kutatás előbb a tank saját XP-jéből, majd a szabad XP-ből fogyasztja.
+- **Jutalom:** a 4.1 képletei szerint számolódik. A felderítéssel segített sebzés közelítése: az a szövetséges,
+  aki a találat pillanatában látótávon belül és rálátással látja a célpontot, megkapja a sebzést. A blokkolt
+  sebzés a nem átütő találat névleges sebzése. A bázisvédelmi pont a foglalás csökkentéséért járó darab
+  (nem százalékpont). A szabad XP 5%-a kerekítve kerül jóváírásra.
+- **Hálózat:** a loadout a regisztrációban és a lobbiban is utazik, a host ellenőrzi a modulok
+  kompatibilitását; az `end` esemény tankonkénti statisztikát küld (sebzés, segített és blokkolt sebzés,
+  kilövés, lövések, bázisvédelmi pont, HP). Ez és a loadout miatt a protokollverzió 5. A botok tankja és
+  moduljai a lobbi emberi tankjainak átlagához igazodnak.
+- **Felület:** a garázs, a kutatás, a beállítások és a lobbi a 6. szakasz elrendezését követi. A
+  célkereszt-szerkesztő élő előnézetének háttere egy külön `SubViewport`-ban renderelt T-34-es jelenet
+  (a célkereszt rajzolásához ugyanaz a `crosshair.gd` szolgál, mint a csatában).
+- **Betűkészlet:** a webes export alapértelmezett betűkészlete nem tartalmazza a ★, 🔒, ⚙, ✔ és nyíl
+  glyphokat (a böngésző négyzetet rajzol helyettük), ezért a felület ezek helyett olvasható ASCII jelöléseket
+  használ (csillag helyett `*`, zárolt helyett `×`, a fogaskerék-menü helyett „Beáll.” gomb, a nyilak
+  `>`/`v`/`->` alakban). A szintek (I, II, III) és a tanktípus-rövidítések megmaradnak.
+- **Ami még nem része a csatamechanikának:** a modulsérülés a csatában egyelőre csak a lánctalpat érinti,
+  és a lánctalp „teherbírása” nincs külön harci statisztikaként bevezetve; a modulfa kutatása és a
+  megjelenő torony/löveg viszont teljes.
+
+## 10. Megvalósítási sorrend (a fejlesztés során követett lépések)
 
 1. **Adatmodell:** `TANK_BASE` + `MODULES` + `build_spec`. A hat új tank bekerül a `Game`-be, a modulváltozatok megjelenítése a `Tank._build_visual`-ban.
 2. **Profil:** `user://profile.json` olvasás és írás, a kezdőcsomaggal.

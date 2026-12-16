@@ -62,7 +62,8 @@ képkockacsúcsokat vette ki.
 
 - A snapshot protokollja 4-es verzió: a fejléc `[idő, visszaszámláló, foglalás0, foglalás1,
   sorszám]`, utána tankonként változatlanul 12 mező. A régi és az új kliens
-  protokollverzió-eltérés miatt nem léphet be egymás szobájába.
+  protokollverzió-eltérés miatt nem léphet be egymás szobájába. (A v1.2.0 óta a protokoll
+  verziója 5: a loadout és a csata végi statisztika miatt; a snapshot fejléc változatlan.)
 - A távoli tankok mintái a **szerver szimulációs idejével** érkeznek, fix méretű
   gyűrűpufferbe. A kliens saját lejátszási ideje nem a csomagok megérkezési idejéhez
   igazodik: egy sima óra halad, amelyet minden snapshot a „legújabb minta mínusz

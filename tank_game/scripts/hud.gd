@@ -7,6 +7,7 @@ var sixth := 0.0
 var pause_panel: PanelContainer
 var end_panel: PanelContainer
 var help_t := 14.0
+var help_reminder := false
 var reload_ready_played := true
 var was_captured := false
 var auto_pause_ms := -10000
@@ -43,6 +44,9 @@ func _ready() -> void:
 	perf_on = OS.get_cmdline_user_args().has("--perf")
 	if OS.has_feature("web"):
 		perf_on = str(JavaScriptBridge.eval("window.location.search")).contains("perf")
+	var battles_played := int(Game.profile.get("stats", {}).get("battles", 0))
+	help_t = 14.0 if battles_played < 3 else 0.0
+	help_reminder = battles_played >= 3
 	_build_pause()
 
 
@@ -103,6 +107,9 @@ func _process(dt: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("pause") and get_tree().paused:
 		toggle_pause()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("help"):
+		help_t = 14.0
 		get_viewport().set_input_as_handled()
 
 
@@ -170,6 +177,8 @@ func _draw_all() -> void:
 		var lines := "W/S: előre/hátra    A/D: fordulás    Egér: célzás    Bal klikk: lövés    Jobb klikk (tartva): torony rögzítése    Shift / görgő: mesterlövész-nézet    Tab: eredmények    Esc: menü"
 		draw_rect(Rect2(vp.x * 0.5 - 640, vp.y - 236, 1280, 34), Color(0, 0, 0, 0.45 * a))
 		_text(Vector2(0, vp.y - 213), lines, 15, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER, vp.x)
+	elif help_reminder and not battle.finished:
+		_text(Vector2(20, vp.y - 16), "F1: irányítási súgó", 13, Color(1, 1, 1, 0.4))
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not pause_panel.visible and not battle.finished \
 			and not Game.bot_player and not battle.autotest:
 		draw_rect(Rect2(vp.x * 0.5 - 300, 84, 600, 44), Color(0, 0, 0, 0.6))
@@ -190,16 +199,8 @@ func _draw_sniper(vp: Vector2) -> void:
 	var r := vp.y * 0.47
 	draw_arc(c, r + vp.x * 0.5, 0, TAU, 128, Color(0, 0, 0, 0.92), vp.x)
 	draw_arc(c, r, 0, TAU, 128, Color(0.05, 0.05, 0.05, 1), 3)
-	var lc := Color(0.05, 0.05, 0.05, 0.8)
-	draw_line(c + Vector2(-r, 0), c + Vector2(-40, 0), lc, 2)
-	draw_line(c + Vector2(40, 0), c + Vector2(r, 0), lc, 2)
-	draw_line(c + Vector2(0, 40), c + Vector2(0, r), lc, 2)
-	for i in range(1, 8):
-		draw_line(c + Vector2(-6, 40 + i * 28), c + Vector2(6, 40 + i * 28), lc, 2)
-		draw_line(c + Vector2(40 + i * 40, -5), c + Vector2(40 + i * 40, 5), lc, 2)
-		draw_line(c + Vector2(-40 - i * 40, -5), c + Vector2(-40 - i * 40, 5), lc, 2)
 	var rig: Node3D = battle.rig
-	_text(Vector2(c.x + r * 0.45, c.y + r * 0.62), "%dx   %d m" % [int(rig.zoom), int(rig.aim_dist)], 18, Color(0.9, 0.9, 0.8))
+	_text(Vector2(c.x + r * 0.45, c.y + r * 0.62), "%dx" % int(rig.zoom), 18, Color(0.9, 0.9, 0.8))
 
 
 func _pen_color(pl: Tank, rig: Node3D) -> Color:
@@ -229,9 +230,6 @@ func _pen_color(pl: Tank, rig: Node3D) -> Color:
 
 
 func _draw_gun_marker(cam: Camera3D, vp: Vector2, pl: Tank, rig: Node3D) -> void:
-	# camera crosshair
-	var c := vp * 0.5
-	draw_circle(c, 2.0, Color(1, 1, 1, 0.6))
 	# where the gun currently points
 	var mt := pl.muzzle_transform()
 	var dir := pl.gun_direction()
@@ -248,22 +246,28 @@ func _draw_gun_marker(cam: Camera3D, vp: Vector2, pl: Tank, rig: Node3D) -> void
 	var sp := cam.unproject_position(hp)
 	var disp := pl.dispersion_angle()
 	var r := clampf(tan(disp) / tan(deg_to_rad(cam.fov) * 0.5) * vp.y * 0.5, 6.0, vp.y * 0.45)
-	var col := _pen_color(pl, rig)
-	draw_arc(sp, r, 0, TAU, 64, Color(0, 0, 0, 0.5), 3.5)
-	draw_arc(sp, r, 0, TAU, 64, col, 1.6)
-	for k in 4:
-		var a := k * PI * 0.5
-		var d := Vector2(cos(a), sin(a))
-		draw_line(sp + d * (r + 3), sp + d * (r + 12), col, 2.0)
+	var cfg: Dictionary = Game.crosshair_sniper if rig.sniper else Game.crosshair_normal
+	var enemy := _enemy_target(pl, rig)
+	var col: Color = cfg.get("color", Color.WHITE)
+	if bool(cfg.get("pen_color", true)) and enemy != null:
+		col = _pen_color(pl, rig)
+	var dist := pl.global_position.distance_to(hp)
+	var frac: float = 1.0 - clampf(pl.reload_left / maxf(pl.spec.reload, 0.01), 0.0, 1.0)
+	Crosshair.draw(self, sp, r, frac, col, cfg, dist)
 	# reload arc
-	var frac: float = 1.0 - pl.reload_left / pl.spec.reload
-	if frac < 1.0:
-		draw_arc(sp, r + 18, -PI * 0.5, -PI * 0.5 + TAU * frac, 48, Color(1.0, 0.55, 0.2, 0.9), 3.0)
+	if pl.reload_left > 0.0:
 		_text(sp + Vector2(r + 22, 6), "%.1f" % pl.reload_left, 15, Color(1.0, 0.7, 0.4))
-	else:
-		draw_arc(sp, r + 18, 0, TAU, 48, Color(0.4, 1.0, 0.4, 0.35), 2.0)
 	if pl.turret_locked:
 		_text(sp + Vector2(-60, r + 40), "TORONY RÖGZÍTVE", 14, Color(1, 0.8, 0.4), HORIZONTAL_ALIGNMENT_CENTER, 120)
+
+
+func _enemy_target(pl: Tank, rig: Node3D) -> Tank:
+	var col: Object = rig.aim_collider
+	if col != null and col.has_meta("tank"):
+		var t: Tank = col.get_meta("tank")
+		if t.team != pl.team and t.alive:
+			return t
+	return null
 
 
 func _draw_markers(cam: Camera3D, vp: Vector2) -> void:
@@ -295,17 +299,17 @@ func _draw_markers(cam: Camera3D, vp: Vector2) -> void:
 
 func _tank_icon(pos: Vector2, t: Tank, col: Color) -> void:
 	var c := col if t.alive else Color(0.35, 0.35, 0.35)
-	draw_rect(Rect2(pos, Vector2(38, 22)), Color(0, 0, 0, 0.55))
-	draw_rect(Rect2(pos, Vector2(38, 22)), c, false, 1.5)
-	var lbl := "TIG" if t.spec.id == "tiger" else "T-34"
-	_text(pos + Vector2(0, 16), lbl, 12, c, HORIZONTAL_ALIGNMENT_CENTER, 38, false)
+	draw_rect(Rect2(pos, Vector2(38, 26)), Color(0, 0, 0, 0.55))
+	draw_rect(Rect2(pos, Vector2(38, 26)), c, false, 1.5)
+	_text(pos + Vector2(0, 10), Game.tank_tier_label(t.spec.id), 9, GOLD, HORIZONTAL_ALIGNMENT_CENTER, 38, false)
+	_text(pos + Vector2(0, 22), Game.tank_short_name(t.spec.id), 11, c, HORIZONTAL_ALIGNMENT_CENTER, 38, false)
 	if t.alive:
-		draw_rect(Rect2(pos + Vector2(0, 24), Vector2(38, 4)), Color(0, 0, 0, 0.6))
-		draw_rect(Rect2(pos + Vector2(0, 24), Vector2(38 * t.hp / t.max_hp, 4)), c)
+		draw_rect(Rect2(pos + Vector2(0, 28), Vector2(38, 4)), Color(0, 0, 0, 0.6))
+		draw_rect(Rect2(pos + Vector2(0, 28), Vector2(38 * t.hp / t.max_hp, 4)), c)
 	else:
-		draw_line(pos + Vector2(4, 4), pos + Vector2(34, 18), Color(0.8, 0.2, 0.2), 2)
+		draw_line(pos + Vector2(4, 4), pos + Vector2(34, 22), Color(0.8, 0.2, 0.2), 2)
 	if t == battle.player:
-		draw_rect(Rect2(pos - Vector2(2, 2), Vector2(42, 34)), GOLD, false, 1.5)
+		draw_rect(Rect2(pos - Vector2(2, 2), Vector2(42, 38)), GOLD, false, 1.5)
 
 
 func _draw_top_panel(vp: Vector2) -> void:
@@ -370,7 +374,7 @@ func _draw_damage_panel(vp: Vector2, pl: Tank) -> void:
 	draw_rect(Rect2(o, Vector2(330, 162)), Color(0, 0, 0, 0.5))
 	draw_rect(Rect2(o, Vector2(330, 162)), Color(GOLD, 0.5), false, 1.0)
 	_text(o + Vector2(12, 26), "%s" % pl.spec.name, 22, GOLD)
-	_text(o + Vector2(190, 26), pl.spec.role, 13, Color(0.8, 0.8, 0.8))
+	_text(o + Vector2(190, 26), str(pl.spec.get("role_label", "")), 13, Color(0.8, 0.8, 0.8))
 	var f := pl.hp / pl.max_hp
 	var hc := Color(0.35, 0.9, 0.35).lerp(Color(1, 0.3, 0.2), 1.0 - f)
 	draw_rect(Rect2(o + Vector2(12, 40), Vector2(306, 20)), Color(0, 0, 0, 0.7))
@@ -583,6 +587,20 @@ func show_end(res: String, reason: String) -> void:
 	sl.text = "Lövések: %d   Átütések: %d (%d%%)   Okozott sebzés: %d" % [pl.shots, pl.hits, int(acc), int(pl.damage_dealt)]
 	sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sl)
+	var reward: Dictionary = Game.last_reward
+	if not reward.is_empty():
+		var xp_lbl := Label.new()
+		xp_lbl.text = "+%d harckocsi-XP   •   +%d szabad XP" % [int(reward.tank_xp), int(reward.free_xp)]
+		xp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		xp_lbl.add_theme_color_override("font_color", GOLD)
+		v.add_child(xp_lbl)
+		var silver_lbl := Label.new()
+		silver_lbl.text = "Ezüst: +%d bevétel  -  %d javítás  -  %d lőszer  =  %+d" % [
+			int(reward.gross_silver), int(reward.repair), int(reward.ammo), int(reward.net_silver)]
+		silver_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		silver_lbl.add_theme_color_override("font_color",
+			Color(0.55, 0.95, 0.55) if int(reward.net_silver) >= 0 else RED)
+		v.add_child(silver_lbl)
 	var b := _btn("Vissza a lobbiba", func(): Game.goto_lobby()) if Net.online else _btn("Vissza a garázsba", _to_garage)
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	v.add_child(b)

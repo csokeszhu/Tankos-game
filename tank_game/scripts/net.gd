@@ -9,7 +9,7 @@ signal status_changed
 
 var WS_PORT := 9080
 var HTTP_PORT := 8060
-const PROTOCOL := 4
+const PROTOCOL := 5
 
 var online := false
 var is_host := false
@@ -95,7 +95,8 @@ func host(p_name: String) -> String:
 	is_host = true
 	in_battle = false
 	my_name = p_name
-	players = {} if dedicated else {1: {"name": p_name, "team": 0, "tank": Game.selected_tank, "ready": true}}
+	players = {} if dedicated else {1: {"name": p_name, "team": 0, "tank": Game.selected_tank,
+		"loadout": Game.get_loadout(Game.selected_tank), "ready": true}}
 	owner_id = 0 if dedicated else 1
 	if dedicated and admin_token == "":
 		var c := Crypto.new()
@@ -249,7 +250,7 @@ func _on_connected() -> void:
 	for a in Game.dbg_args:
 		if a.begins_with("--admin="):
 			token = a.substr(8)
-	_register.rpc_id(1, my_name, Game.selected_tank, PROTOCOL, token)
+	_register.rpc_id(1, my_name, Game.selected_tank, PROTOCOL, token, Game.get_loadout(Game.selected_tank))
 
 
 func _on_failed() -> void:
@@ -288,7 +289,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 # ============================================================================ lobby
 @rpc("any_peer", "reliable")
-func _register(p_name: String, tank: String, proto: int, token: String) -> void:
+func _register(p_name: String, tank: String, proto: int, token: String, loadout: Dictionary) -> void:
 	if not is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -310,7 +311,10 @@ func _register(p_name: String, tank: String, proto: int, token: String) -> void:
 	for p in players.values():
 		counts[p.team] += 1
 	var team := 0 if counts[0] <= counts[1] else 1
-	players[id] = {"name": n, "team": team, "tank": tank if Game.TANKS.has(tank) else "t34", "ready": false}
+	var chosen_tank := tank if Game.is_tank_id(tank) else "t34"
+	var chosen_loadout := loadout if Game.loadout_is_compatible(chosen_tank, loadout) else Game.default_loadout(chosen_tank)
+	players[id] = {"name": n, "team": team, "tank": chosen_tank,
+		"loadout": chosen_loadout, "ready": false}
 	add_chat_system("%s csatlakozott." % n)
 	if dedicated and admin_token != "" and token == admin_token:
 		_set_owner(id)
@@ -345,8 +349,12 @@ func _apply_request(id: int, field: String, value: Variant) -> void:
 			players[id].team = clampi(int(value), 0, 1)
 			players[id].ready = id == owner_id
 		"tank":
-			if Game.TANKS.has(str(value)):
+			if Game.is_tank_id(str(value)):
 				players[id].tank = str(value)
+				players[id]["loadout"] = Game.default_loadout(str(value))
+		"loadout":
+			if Game.loadout_is_compatible(str(players[id].tank), value):
+				players[id]["loadout"] = Game.normalize_loadout(str(players[id].tank), value)
 		"ready":
 			players[id].ready = bool(value)
 	_broadcast_lobby()
@@ -463,8 +471,14 @@ func start_battle() -> void:
 	var humans := [[], []]
 	var ids: Array = players.keys()
 	ids.sort()
+	var human_level_sum := 0.0
+	var allow_special := false
 	for id in ids:
 		humans[players[id].team].append(id)
+		human_level_sum += float(Game.match_tier(str(players[id].tank)))
+		if Game.is_special_tank(str(players[id].tank)):
+			allow_special = true
+	var average_level := human_level_sum / maxf(1.0, float(ids.size()))
 	var size := maxi(int(settings.team_size), maxi(humans[0].size(), humans[1].size()))
 	var slots: Array = []
 	for team in 2:
@@ -472,11 +486,18 @@ func start_battle() -> void:
 		bot_names.shuffle()
 		var team_slots: Array = []
 		for id in humans[team]:
-			team_slots.append({"team": team, "tank": players[id].tank, "name": players[id].name, "peer": id})
+			var human_tank := str(players[id].tank)
+			var human_loadout: Dictionary = players[id].get("loadout", Game.default_loadout(human_tank))
+			if not Game.loadout_is_compatible(human_tank, human_loadout):
+				human_loadout = Game.default_loadout(human_tank)
+			team_slots.append({"team": team, "tank": human_tank, "name": players[id].name,
+				"peer": id, "loadout": human_loadout})
 		var b := 0
 		while team_slots.size() < size:
-			var tank := "tiger" if (team_slots.size() % 2 == 1) else "t34"
-			team_slots.append({"team": team, "tank": tank, "name": "[BOT] " + str(bot_names[b % bot_names.size()]), "peer": 0})
+			var tank: String = Game.bot_tank_for_level(average_level, allow_special)
+			var bot_loadout := Game.bot_loadout(tank, randf() < 0.3)
+			team_slots.append({"team": team, "tank": tank, "name": "[BOT] " + str(bot_names[b % bot_names.size()]),
+				"peer": 0, "loadout": bot_loadout})
 			b += 1
 		slots.append_array(team_slots)
 	var cfg := {"slots": slots, "difficulty": int(settings.difficulty)}

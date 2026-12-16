@@ -1,7 +1,7 @@
-# Acélvihar v1.1.0 – mini World of Tanks-szerű játék (Godot 4.7)
+# Acélvihar v1.2.0 – mini World of Tanks-szerű játék (Godot 4.7)
 
-Harmadik személyű harckocsicsata két Blenderben készült modellel (**Tiger I** és **T-34-85**), egy pályán,
-botok ellen és barátokkal, böngészőből.
+Harmadik személyű harckocsicsata nyolc tankkal (Pz.Kpfw. I–III, T-26 / BT-5 / T-28, valamint a
+különleges **Tiger I** és **T-34-85**), egy pályán, botok ellen és barátokkal, böngészőből.
 
 Tervek:
 - [docs/TERV.md](docs/TERV.md): a játék terve és a World of Tanks-ból gyűjtött ötletek.
@@ -9,6 +9,7 @@ Tervek:
   pénz, tapasztalat).
 - [docs/FEJLESZTESI_FA_TERV.md](docs/FEJLESZTESI_FA_TERV.md): a két fejlesztési fa részletesen (Pz I–III,
   T-26 / BT-5 / T-28): modulok és statisztikák, XP- és ezüstárak, letisztult felület, célkereszt-beállítás.
+  Ez a terv v1.2.0-ban megvalósult.
 - [docs/TELJESITMENY_OPTIMALIZALAS.md](docs/TELJESITMENY_OPTIMALIZALAS.md): a böngészős
   teljesítménycsomag mérései, a szerver- és hálózati változások és az ismert korlátok.
 
@@ -52,10 +53,11 @@ Az asztali Godot-kliens ([`tank_game/Inditas.bat`](tank_game/Inditas.bat)) tová
 2. Ha mindenki **KÉSZ**, nyomd meg a **CSATA INDÍTÁSA** gombot. A szabad helyeket botok töltik ki
    (1 vs 1-től 7 vs 7-ig állítható), a botok nehézsége is állítható.
 
-**Barátok:** megnyitják a linket a böngészőben (Chrome, Edge vagy Firefox), és a játék betölt (kb. 50–60 MB).
+**Barátok:** megnyitják a linket a böngészőben (Chrome, Edge vagy Firefox), és a játék betölt (kb. 100 MB).
 Ezután a **BELÉPÉS A SZOBÁBA** gombbal bejutnak a lobbiba, ahol tankot és csapatot választanak, majd **KÉSZ**.
 Az ngrok ingyenes linkjénél az első megnyitáskor egy figyelmeztető oldal jön: **Visit Site**.
-A böngésző megjegyzi a nevet, a tankot és a grafikai beállítást.
+A böngésző megjegyzi a nevet, a grafikai beállítást, a célkeresztet és a teljes játékosprofilt (kutatások,
+modulok, ezüst, XP). A saját tankot és moduljait a lobbi alsó sávjában is állíthatod.
 
 Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. Az Esc elengedi, és megnyitja a menüt.
 
@@ -63,7 +65,7 @@ Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. 
 - A host gépén futó szerver vezérli a csatát: botok, lövedékek, találat, sérülés, felderítés, bázisfoglalás.
 - Mindenki a saját tankját a saját gépén vezeti, így az irányítás késleltetés nélküli.
 - A többi tank 20 Hz-es, szerveridő-bélyeges állapotfrissítésből, simítva (interpolálva) mozog; a
-  protokollverzió 4, ezért a szoba minden résztvevőjének azonos build kell.
+  protokollverzió 5, ezért a szoba minden résztvevőjének azonos build kell.
 - A szerver egyetlen porton (8060) szolgálja ki a böngészős buildet, és a `/ws` WebSocket-forgalmat is ezen a
   porton továbbítja a játékszervernek (9080). Ezért elég **egy** `ngrok http 8060` alagút.
 - Ha egy játékos kilép, a tankját egy bot veszi át. Ha a host bezárja a böngészőt, a szoba megmarad, és
@@ -117,6 +119,34 @@ buildet. Ehhez kellenek a Godot 4.7.2 export-sablonjai (Godot szerkesztő → Ed
 - A lepattant lövedék látványosan elrepül, és mást még eltalálhat.
 - Az átütés-jelző célkör sárga vagy piros, ha gellert kockázata van.
 
+## Fejlődés, kutatás és modulok
+
+A teljes fejlődési rendszer a [docs/FEJLESZTESI_FA_TERV.md](docs/FEJLESZTESI_FA_TERV.md) alapján működik.
+A játékosprofilt a `user://profile.json` tárolja (böngészőben az IndexedDB-ben marad meg).
+
+- **Kezdőcsomag:** Pz.Kpfw. I, T-26, valamint a különleges Tiger I és T-34-85, alapmodulokkal. Kezdő ezüst: 20 000.
+- **Két fa:** mindkét nemzetnél 1–3. szint; a következő tank kutatásához az előző tank **B tornyának**
+  kikutatása kell. A tank kutatása XP-be, megvétele ezüstbe kerül (Pz II / BT-5: 4 500 XP és 45 000 ezüst,
+  Pz III / T-28: 9 000 XP és 160 000 ezüst).
+- **Modulok:** tankonként löveg (3), torony (2), motor (2) és lánctalp (2) választható. A Lánctalp B
+  megköveteli a Torony B-t, a Löveg 3 csak a Torony B-be fér; a kikutatott modult ezüstért meg kell venni,
+  de utána bármikor visszaszerelhető. A fejlesztett lánctalp csökkenti a mozgás közbeni szórást (Pz I B,
+  Pz III B).
+- **Megjelenés:** a választott torony és löveg a 3D-modellen is vált (a modell tartalmazza a változatokat).
+- **Csata utáni jutalom:** tank-XP a sebzésből, segített és blokkolt sebzésből, kilövésekből és
+  bázisvédelmi pontokból (győzelem ×1,5, döntetlen ×1,0, vereség ×0,8); a szabad XP a tank-XP 5%-a.
+  Ezüst a sebzésből, kilövésekből és győzelemből; ebből levonódik a javítás (az elvesztett életerő
+  szinttől függő szorzóval) és a lőszer. A különleges tankok ezüstbevétele ×1,25, javítása ×4.
+- **Profil:** a terv `researched_tanks` listával egészült ki, mert a terv JSON-példája nem különböztette meg
+  a kikutatott és a megvásárolt következő tankot. A `tanks` bejegyzések tartalmazzák az XP-t, a kikutatott
+  és megvásárolt modulokat és az aktuális összeállítást.
+- **Garázs:** a modulválasztó lenyíló menüben a zárolt modul lakatot és XP-árat, a kikutatott, de meg nem
+  vett modul ezüstárat mutat; a kiválasztás a statisztikasávokon zöld/piros szegmensként jelzi a változást.
+  A **Kutatás** fülön tank- és modulfa, megerősítő ablak, vásárlás; a különleges tankok aranykerettel.
+- **Beállítások:** grafika, egér- és mesterlövész-érzékenység, fő/effekt/motor hangerő, játékosnév és
+  élő előnézetes célkereszt-szerkesztő 3D-s tankos háttérrel (normál és mesterlövész nézet, külön mentett
+  értékekkel).
+
 ## Irányítás
 
 | | |
@@ -133,8 +163,9 @@ buildet. Ehhez kellenek a Godot 4.7.2 export-sablonjai (Godot szerkesztő → Ed
 
 ## Mi van benne
 
-- **Garázs**: forgótányéron a kiválasztott tank, statisztikák, csapatméret (3/5/7 fő), bot-nehézség,
-  egérérzékenység, **CSATA!** gomb.
+- **Garázs**: felső sáv fülekkel (Garázs / Kutatás / Beállítások), jobb oldali statisztikapanel
+  modulválasztókkal és +/- előnézettel, alsó tanksor a nyolc tankkal, **CSATA!**, **Szoba / barátok** és
+  a csatabeállítások fogaskerék-menüje (csapatméret 3/5/7, bot-nehézség).
 - **Pálya – „Kurszki sztyepp”**: 800×800 m domborzat (középen domb, északon falu fehér házakkal és romokkal,
   délen szakadék erdősávval, földutak), fák, bokrok, sziklák, szénakazlak, hullámzó fű, két bázis zászlóval.
   A fák és kerítések kidönthetők, ha nekik mész.
@@ -149,11 +180,16 @@ buildet. Ehhez kellenek a Godot 4.7.2 export-sablonjai (Godot szerkesztő → Ed
   Torkolattűz (a Tigernél oldalra csapó torkolatfék-lángokkal), füst, felvert por, nyomjelző lövedék, szikrák,
   becsapódás, földtölcsér, kipufogófüst, por a lánctalpak mögött, robbanás, **lőszerraktár-robbanásnál
   lerepülő torony**, égő, füstölgő, megfeketedett roncs, kameraremegés.
-- **HUD**: csapatpanel életerő-csíkokkal, időzítő, minitérkép (látótáv-kör, utolsó ismert pozíciók),
-  sérülés-panel, újratöltés-ív, találati üzenetek („Átütés!”, „Nem ütötte át!”, „Gellert kapott!”), lebegő
-  sebzésszámok, nevek és életerő a tankok fölött, gyilkosság-napló, foglalási sáv, eredményképernyő.
-- **Botok**: útkeresés (A*) három sávon, közös felderítés, a Tiger megáll és szögben áll, a T-34 mozgásban
-  marad és oldalaz, bázisvédés és -foglalás, beragadás-kezelés, nehézségtől függő célzási hiba.
+- **HUD**: csapatpanel szintjelöléssel és rövid típuskóddal, életerő-csíkokkal, időzítő, minitérkép (látótáv-kör,
+  utolsó ismert pozíciók), sérülés-panel, célkereszt-beállításokból rajzolt célzó, újratöltés-ív, találati
+  üzenetek („Átütés!”, „Nem ütötte át!”, „Gellert kapott!”), lebegő sebzésszámok, nevek és életerő a tankok
+  fölött, gyilkosság-napló, foglalási sáv, eredményképernyő a csata utáni XP- és ezüstelszámolással.
+  Az irányítás-súgó az első három csatában jelenik meg, utána F1-re hívható elő.
+- **Botok**: útkeresés (A*) három sávon, közös felderítés, a szerep szerinti viselkedés (nehéz: megáll és
+  szögben áll; közepes: mozog és oldalaz; felderítő: távolról lő és visszavonul), bázisvédés és -foglalás,
+  beragadás-kezelés, nehézségtől függő célzási hiba. A lobbiban a botok az emberi tankok átlagos szintjéhez
+  igazodnak (±1), 70%-uk alapmodulokkal, 30%-uk fejlesztett modulokkal jön; különleges tankot csak akkor
+  kapnak, ha ember is különlegessel játszik.
 - **Hangok**: szintetizált motor (fordulatszámmal), lánccsörgés, lövés, átütés, gellert, robbanás, süvítés.
 
 ## Fájlok
@@ -168,6 +204,9 @@ A `tank_game/` mappán belül:
 | `scripts/terrain.gd` | pályagenerátor, növényzet, falu, útkeresési rács, minitérkép |
 | `scripts/ai_controller.gd`, `player_controller.gd`, `camera_rig.gd` | botok, játékos, kamera |
 | `scripts/hud.gd`, `garage.gd`, `fx.gd`, `sounds.gd`, `game.gd` | HUD, garázs, effektek, hangok, beállítások |
+| `scripts/tank_data.gd` | a nyolc tank és a moduljaik adattára (`TANK_BASE`, `MODULES`, árak) |
+| `scripts/research_panel.gd`, `settings_panel.gd`, `crosshair*.gd`, `ui_style.gd` | kutatás- és beállításfül, célkereszt-rajzoló és közös felületi stílus |
+| `scripts/stat_bar.gd`, `tank_glyph.gd`, `flag_icon.gd` | statisztikasáv, tankrajz a kártyákhoz, nemzeti ikon |
 | `scripts/fx_pool.gd`, `perf_probe.gd` | effekt-/fénykészlet és a böngészős/asztali mérési napló |
 | `assets/tanks/*` | a Blenderből exportált `.glb` modellek (teljes és távoli, egyszerűsített), sütött textúrák, `.json` leírók |
 | `assets/sounds/*` | szintetizált hangeffektek |
@@ -181,6 +220,8 @@ A `tank_game/` mappán belül:
 
 `-- --battle --autotest --botplayer --size=3 --timescale=6` (gyorsított botcsata),
 `--view=side|front`, `--fire-at=8`, `--boom-at=6`, `--shot=<fájl.png> --shot-delay=<mp>` (képernyőkép, majd kilépés).
+Fejlesztői felülethez: `--tab=garage|research|settings`, `--research-tank=<id>`, `--tank=<id>`,
+`--no-profile` (nem ír profilt), `--profile=<útvonal>`, `--settings=<útvonal>`.
 
 Szerver: `--headless --path tank_game -- --dedicated --admin-token=<kód> --http-port=<port> --ws-port=<port> --no-ngrok --perf`;
 automatikus csataindítás tesztekhez: `--host=<játékosszám> --startdelay=<mp>`.
@@ -195,19 +236,27 @@ kapnak fénykártyát.
 A headless tesztek futtatása:
 
 ```powershell
-godot --headless --path tank_game res://tests/test_sim.tscn       # szimuláció/kliens egyezés és interpoláció
-godot --headless --path tank_game res://tests/test_dedicated.tscn # dedikált szerver látvány nélkül
-godot --headless --path tank_game res://tests/test_pools.tscn     # effekt- és hangkészlet
-godot --headless --path tank_game res://tests/test_warmup.tscn    # lobbi-warmup
-godot --headless --path tank_game res://tests/test_frustum.tscn   # fénykivágás
+godot --headless --path tank_game res://tests/test_sim.tscn -- --no-profile       # szimuláció/kliens egyezés és interpoláció
+godot --headless --path tank_game res://tests/test_dedicated.tscn -- --no-profile # dedikált szerver látvány nélkül
+godot --headless --path tank_game res://tests/test_pools.tscn -- --no-profile     # effekt- és hangkészlet
+godot --headless --path tank_game res://tests/test_warmup.tscn -- --no-profile    # lobbi-warmup
+godot --headless --path tank_game res://tests/test_frustum.tscn -- --no-profile   # fénykivágás
+godot --headless --path tank_game res://tests/test_modules.tscn -- --no-profile   # moduladatok, modell/löveg egyezés
+godot --headless --path tank_game res://tests/test_progression.tscn -- --no-profile # profil, kutatás, jutalom
+godot --headless --path tank_game res://tests/test_settings.tscn -- --no-profile  # beállítás- és célkereszt-mentés
 ```
 
 ## Korlátok
 
-- Egy pálya; modul- és legénységsérülés csak lánctalpra. Futó csatába nem lehet becsatlakozni: aki közben
-  érkezik, a lobbiban megvárja a következő kört.
+- Egy pálya; a csatában modulsérülés egyelőre csak a lánctalpat érinti. Futó csatába nem lehet becsatlakozni:
+  aki közben érkezik, a lobbiban megvárja a következő kört.
+- A felderítéssel segített sebzés a szövetséges látótáv + rálátás alapján közelített érték (a szövetséges
+  látja a célpontot a találat pillanatában), a blokkolt sebzés a nem átütő találat névleges sebzése; a
+  bázisvédelmi pont a foglalás csökkentéséért járó pontszám. A csata utáni elszámolás ezeket a közelítő
+  értékeket használja.
 - Többjátékosnál a host gépe a szerver: ha lassú a netje, mindenkinél akadhat.
-- Az ngrok ingyenes csomagjának havi adatforgalmi kerete van; egy barát betöltése kb. 50–60 MB.
+- Az ngrok ingyenes csomagjának havi adatforgalmi kerete van; a nyolc tank textúráival a böngészős
+  build betöltése kb. 100 MB.
 - A böngészős verzió WebGL-lel (Compatibility renderer) fut, ezért ott nincs SSAO.
 - Önálló `.exe` exportjához a Godot export-sablonjait le kell tölteni (Editor → Export).
 - A hangok szintetizáltak, nem felvételek.

@@ -61,6 +61,9 @@ var damage_dealt := 0.0
 var kills := 0
 var shots := 0
 var hits := 0
+var assisted_damage := 0.0
+var blocked_damage := 0.0
+var capture_defense_points := 0
 var spotted_by_enemy := 0.0      # >0 while an enemy sees this tank
 var visible_to_player := true
 var last_seen_pos := Vector3.ZERO
@@ -77,6 +80,11 @@ var mantlet: Node3D
 var barrel: Node3D
 var barrel_rest := Vector3.ZERO
 var muzzle_local := Vector3.ZERO
+var turret_node_name := "Turret"
+var mantlet_node_name := "Mantlet"
+var barrel_node_name := "Barrel"
+var turret_pivot_pos := Vector3.ZERO
+var gun_pivot_pos := Vector3.ZERO
 var wheels: Array = []           # {node, rest, radius, side}
 var links := {}                  # side -> {mm, rest(Array[Transform3D]), q(Array[Quaternion]), sign, offset}
 var pitch := 0.15
@@ -106,8 +114,8 @@ var wheel_angle := {"L": 0.0, "R": 0.0}
 var dist_acc := {"L": 0.0, "R": 0.0}
 
 
-func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node, visuals := true) -> void:
-	spec = Game.spec(p_spec_id)
+func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node, visuals := true, loadout: Dictionary = {}) -> void:
+	spec = Game.build_spec(p_spec_id, loadout)
 	has_visuals = visuals
 	_presentation_active = visuals
 	team = p_team
@@ -118,11 +126,11 @@ func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node, visua
 	hp = max_hp
 	var f := FileAccess.open(spec.data, FileAccess.READ)
 	data = JSON.parse_string(f.get_as_text())
+	_resolve_module_geometry()
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
 	collision_layer = LAYER_TANKBODY
 	collision_mask = LAYER_OBSTACLE | LAYER_TANKBODY
 	_los_query.collision_mask = LAYER_TERRAIN | LAYER_OBSTACLE | LAYER_FOLIAGE
-	muzzle_local = vec(data.muzzle) - vec(data.gun_pivot)
 	if has_visuals:
 		_build_visual()
 	else:
@@ -131,6 +139,39 @@ func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node, visua
 	if has_visuals:
 		_build_fx()
 		_build_audio()
+
+
+## Pick the turret/mantlet/barrel nodes and their pivots described by the JSON module list.
+## Special tanks have no module list and keep the original single Turret/Mantlet/Barrel setup.
+func _resolve_module_geometry() -> void:
+	turret_node_name = "Turret"
+	mantlet_node_name = "Mantlet"
+	barrel_node_name = "Barrel"
+	var tp := vec(data.turret_pivot)
+	var gp := vec(data.gun_pivot)
+	var muzzle_vec := vec(data.muzzle)
+	var mods: Dictionary = data.get("modules", {})
+	if mods is Dictionary and not mods.is_empty():
+		var lo: Dictionary = spec.get("loadout", Game.default_loadout(spec.id))
+		var tkey := str(lo.get("turret", "turretA")).trim_prefix("turret")
+		for t: Dictionary in mods.get("turrets", []):
+			if str(t.get("key", "")) == tkey:
+				turret_node_name = str(t.get("node", "Turret"))
+				mantlet_node_name = str(t.get("mantlet", "Mantlet"))
+				tp = vec(t.get("pivot", data.turret_pivot))
+				gp = vec(t.get("gun_pivot", data.gun_pivot))
+				break
+		var gidx := int(str(lo.get("gun", "gun1")).trim_prefix("gun"))
+		for g: Dictionary in mods.get("guns", []):
+			if int(g.get("idx", 0)) == gidx:
+				barrel_node_name = str(g.get("node", "Barrel"))
+				var glen := float(g.get("length", 0.0))
+				if glen > 0.0:
+					muzzle_vec = gp + Vector3(glen, 0.0, 0.0)
+				break
+	turret_pivot_pos = tp
+	gun_pivot_pos = gp
+	muzzle_local = muzzle_vec - gp
 
 
 ## Minimal, render-free transform hierarchy for the dedicated server. Aiming, gun direction
@@ -154,11 +195,11 @@ func _build_sim_pivots() -> void:
 	model.add_child(hull_node)
 	turret = Node3D.new()
 	turret.name = "Turret"
-	turret.position = vec(data.turret_pivot)
+	turret.position = turret_pivot_pos
 	model.add_child(turret)
 	mantlet = Node3D.new()
 	mantlet.name = "Mantlet"
-	mantlet.position = vec(data.gun_pivot) - vec(data.turret_pivot)
+	mantlet.position = gun_pivot_pos - turret_pivot_pos
 	turret.add_child(mantlet)
 	barrel = Node3D.new()
 	barrel.name = "Barrel"
@@ -199,13 +240,8 @@ func _build_visual() -> void:
 	var lite_path: String = str(spec.model).replace(".glb", "_lite.glb")
 	if ResourceLoader.exists(lite_path):
 		lite_model = (load(lite_path) as PackedScene).instantiate()
-	_drop_module_variants()
-	hull_node = model.find_child("Hull", true, false)
-	turret = model.find_child("Turret", true, false)
-	mantlet = model.find_child("Mantlet", true, false)
-	barrel = model.find_child("Barrel", true, false)
+	_select_visual_modules()
 	barrel_rest = barrel.position
-	muzzle_local = vec(data.muzzle) - vec(data.gun_pivot)
 	_build_wheel_batches()
 	# track separation from wheel centres
 	var zl := 0.0
@@ -239,18 +275,46 @@ func _build_visual() -> void:
 		lite_model = null
 
 
-## Tech-tree models carry every module variant (Turret_2, Mantlet_2, Barrel_2, Barrel_3). Until the module
-## system chooses between them the tank shows the first turret and gun.
-func _drop_module_variants() -> void:
+## Tech-tree models carry every module variant (Turret_2, Mantlet_2, Barrel_2, Barrel_3).
+## Keep only the installed turret and gun. The gun mesh is re-parented under the selected
+## mantlet when the chosen combination is not its modelled default (e.g. 2 cm gun on Ausf. B).
+func _select_visual_modules() -> void:
+	hull_node = model.find_child("Hull", true, false)
+	turret = model.find_child(turret_node_name, true, false)
+	if turret == null:
+		turret = model.find_child("Turret", true, false)
+	mantlet = turret.find_child(mantlet_node_name, true, false) if turret else null
+	if mantlet == null and turret:
+		mantlet = turret.find_child("Mantlet", true, false)
+	var all_barrels: Array[Node3D] = []
+	for n in model.find_children("Barrel*", "MeshInstance3D", true, false):
+		if n.name == "Barrel" or String(n.name).begins_with("Barrel_"):
+			all_barrels.append(n)
+	barrel = model.find_child(barrel_node_name, true, false) as Node3D
+	if barrel == null and not all_barrels.is_empty():
+		barrel = all_barrels[0]
+	# Move the selected gun to the selected mantlet and zero its local transform.
+	if barrel.get_parent() != mantlet:
+		barrel.get_parent().remove_child(barrel)
+		mantlet.add_child(barrel)
+	barrel.position = Vector3.ZERO
+	# Remove every other turret/mantlet/barrel variant so only the installed modules render
+	# and receive collision shapes.
 	var drop: Array[Node] = []
 	for n in model.find_children("*", "", true, false):
 		var nm := String(n.name)
-		if nm.begins_with("Turret_") or nm.begins_with("Mantlet_") or nm.begins_with("Barrel_"):
+		if n == barrel or n == turret or n == mantlet:
+			continue
+		if nm.begins_with("Turret") or nm.begins_with("Mantlet") or nm.begins_with("Barrel"):
 			drop.append(n)
 	for n in drop:
-		if is_instance_valid(n):
-			n.get_parent().remove_child(n)
+		if is_instance_valid(n) and n != barrel and n != turret and n != mantlet:
+			if n.get_parent() != null:
+				n.get_parent().remove_child(n)
 			n.free()
+	# The JSON pivot is authoritative; pivot positions in the GLB and data agree.
+	turret.position = turret_pivot_pos
+	mantlet.position = gun_pivot_pos - turret_pivot_pos
 
 
 const FRACS := 24
@@ -343,46 +407,44 @@ func _build_wheel_batches() -> void:
 		var mms := _lod_multimesh(g.mesh, _lite_mesh(g.node), g.xf.size(), bufs[0], "Wheels_" + key)
 		wheels.append({"mms": mms, "bufs": bufs, "radius": g.radius, "side": g.side, "last": 0})
 
-const ARMOR_NODE_NAMES := {"hull": "Hull", "turret": "Turret", "mantlet": "Mantlet"}
+## Shared convex hit shapes: one set per tank type and installed turret/mantlet variant.
+## Clients derive them from the live mesh instances, the render-free server from a temporary
+## scene instance, and every tank of the same variant then shares the resource.
+func _armor_cache_key() -> String:
+	return "%s|%s|%s" % [spec.id, turret_node_name, mantlet_node_name]
 
 
-## Shared convex hit shapes: built once per tank type from the imported model, then reused
-## by every tank of that type and by the render-free dedicated server.
-static func _load_armor_shapes(spec_id: String) -> void:
-	if _armor_shapes.has(spec_id):
+func _cache_armor_from_nodes() -> void:
+	var key := _armor_cache_key()
+	if _armor_shapes.has(key):
 		return
-	var packed: PackedScene = load(Game.spec(spec_id).model)
-	var root := packed.instantiate()
 	var shapes := {}
-	for part in ARMOR_NODE_NAMES:
-		var n := root.find_child(ARMOR_NODE_NAMES[part], true, false) as MeshInstance3D
+	for pair in [["hull", hull_node], ["turret", turret], ["mantlet", mantlet]]:
+		var node: Node = pair[1]
+		if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+			shapes[pair[0]] = (node as MeshInstance3D).mesh.create_convex_shape(true, true)
+	_armor_shapes[key] = shapes
+
+
+func _cache_armor_from_model() -> void:
+	var key := _armor_cache_key()
+	if _armor_shapes.has(key):
+		return
+	var packed: PackedScene = load(spec.model)
+	var root := packed.instantiate()
+	var node_names := {"hull": "Hull", "turret": turret_node_name, "mantlet": mantlet_node_name}
+	var shapes := {}
+	for part in node_names:
+		var n := root.find_child(node_names[part], true, false) as MeshInstance3D
 		if n != null and n.mesh != null:
 			shapes[part] = n.mesh.create_convex_shape(true, true)
-	_armor_shapes[spec_id] = shapes
+	_armor_shapes[key] = shapes
 	root.free()
 
 
-func _armor_shape(part: String, src: MeshInstance3D) -> Shape3D:
-	var shapes: Dictionary = _armor_shapes.get(spec.id, {})
-	if shapes.has(part):
-		return shapes[part]
-	if src == null:
-		_load_armor_shapes(spec.id)
-		shapes = _armor_shapes.get(spec.id, {})
-		return shapes.get(part)
-	var shape := src.mesh.create_convex_shape(true, true)
-	shapes[part] = shape
-	_armor_shapes[spec.id] = shapes
-	return shape
-
-
 func _armor_body(mesh_node: Node3D, part: String) -> void:
-	var src: MeshInstance3D = null
-	if has_visuals:
-		src = mesh_node as MeshInstance3D
-		if src == null or src.mesh == null:
-			return
-	var shape := _armor_shape(part, src)
+	var shapes: Dictionary = _armor_shapes.get(_armor_cache_key(), {})
+	var shape = shapes.get(part)
 	if shape == null:
 		return
 	var body := AnimatableBody3D.new()
@@ -399,6 +461,10 @@ func _armor_body(mesh_node: Node3D, part: String) -> void:
 
 
 func _build_collision() -> void:
+	if has_visuals:
+		_cache_armor_from_nodes()
+	else:
+		_cache_armor_from_model()
 	_armor_body(hull_node, "hull")
 	_armor_body(turret, "turret")
 	_armor_body(mantlet, "mantlet")
@@ -434,12 +500,14 @@ func _build_fx() -> void:
 func _build_audio() -> void:
 	engine_player = AudioStreamPlayer3D.new()
 	engine_player.stream = Sounds.loop("engine")
+	engine_player.bus = "Engine"
 	engine_player.unit_size = 12.0
 	engine_player.max_distance = 260.0
 	engine_player.volume_db = -6.0
 	add_child(engine_player)
 	track_player = AudioStreamPlayer3D.new()
 	track_player.stream = Sounds.loop("tracks")
+	track_player.bus = "SFX"
 	track_player.unit_size = 10.0
 	track_player.max_distance = 180.0
 	track_player.volume_db = -40.0
@@ -733,7 +801,11 @@ func _update_bloom(dt: float) -> void:
 
 
 func dispersion_angle() -> float:
-	return spec.dispersion / 100.0 * (1.0 + bloom)
+	var spread: float = spec.dispersion / 100.0 * (1.0 + bloom)
+	# Improved tracks reduce the moving dispersion penalty (the gun's base value is unchanged).
+	if absf(speed) > 0.5:
+		spread *= float(spec.get("moving_dispersion_mult", 1.0))
+	return spread
 
 
 func muzzle_transform() -> Transform3D:
@@ -776,7 +848,7 @@ func shot_fx(origin: Vector3, dir: Vector3) -> void:
 	var ld := global_transform.basis.inverse() * dir
 	sp_pitch_v += -ld.z * 0.9
 	sp_roll_v += ld.x * 0.7
-	FX.muzzle_flash(battle, mt, spec.id == "tiger")
+	FX.muzzle_flash(battle, mt, float(spec.get("caliber", 0.0)) >= 70.0)
 	FX.ground_blast(battle, global_position, battle.terrain)
 	Sounds.play3d(battle, spec.gun_sound, mt.origin, 0.0, randf_range(0.95, 1.05), 600.0)
 
