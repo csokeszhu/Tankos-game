@@ -540,6 +540,7 @@ func _to_garage() -> void:
 	get_tree().paused = false
 	if Net.online:
 		Net.leave()
+		Net.status = ""
 	Game.goto_garage()
 
 

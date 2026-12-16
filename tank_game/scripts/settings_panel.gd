@@ -114,7 +114,12 @@ func _ready() -> void:
 		Game.player_name = t.strip_edges()
 		Game.save_settings())
 	left.add_child(_name)
-	var hint := UIStyle.label("A játékosnév a többjátékos-lobbiban látszik. A csapatméret és a botok nehézsége a garázs CSATA gombja melletti fogaskerék-menüben állítható.", UIStyle.FONT_SMALL, UIStyle.MUTED)
+	var hint_text := "A játékosnév a többjátékos-lobbiban látszik. A csapatméret és a botok nehézsége a garázs CSATA gombja melletti fogaskerék-menüben állítható."
+	if Game.remote_profile:
+		_name.text = Api.account_name
+		_name.editable = false
+		hint_text = "A lobbiban a profilneved látszik; a profil a szerveren tárolódik. Másik profilhoz a felső sáv Kijelentkezés gombja visz."
+	var hint := UIStyle.label(hint_text, UIStyle.FONT_SMALL, UIStyle.MUTED)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size = Vector2(340, 0)
 	left.add_child(hint)

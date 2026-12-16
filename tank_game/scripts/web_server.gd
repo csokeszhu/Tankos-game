@@ -13,11 +13,19 @@ const MIME := {
 	"json": "application/json", "css": "text/css", "txt": "text/plain",
 }
 
+const MAX_API_BODY := 65536
+
 var tcp := TCPServer.new()
 var root_dir := ""
 var ws_port := 9080
 var conns: Array = []
 var bytes_served := 0
+## Optional JSON API (the room hub): func(method: String, path: String, body: Dictionary) -> Dictionary.
+## Requests to /api/* get the returned dictionary as a JSON response; without a handler they are 404.
+var api_handler: Callable
+## Optional WebSocket routing (the room hub): func(path: String) -> int port, or -1 when there is no such room.
+## Without a router every WebSocket upgrade goes to ws_port (single-room server).
+var ws_router: Callable
 
 
 func start(port: int, dir: String, p_ws_port: int) -> int:
@@ -104,13 +112,13 @@ func _read_request(c: Dictionary) -> void:
 	if r[0] != OK:
 		return
 	c.buf.append_array(r[1])
-	var text: String = c.buf.get_string_from_ascii()
-	var end := text.find("\r\n\r\n")
+	var buf: PackedByteArray = c.buf
+	var end := _header_end(buf)
 	if end < 0:
-		if c.buf.size() > 65536:
+		if buf.size() > 65536:
 			c.state = "done"
 		return
-	var lines := text.substr(0, end).split("\r\n")
+	var lines := buf.slice(0, end).get_string_from_ascii().split("\r\n")
 	var first := lines[0].split(" ")
 	if first.size() < 2:
 		c.state = "done"
@@ -125,10 +133,38 @@ func _read_request(c: Dictionary) -> void:
 	var q := path.find("?")
 	if q >= 0:
 		path = path.substr(0, q)
-	# WebSocket -> game server
-	if path == "/ws" or String(headers.get("upgrade", "")).to_lower() == "websocket":
+	# JSON API (profiles, rooms)
+	if path.begins_with("/api/"):
+		var body_len := int(headers.get("content-length", "0"))
+		if body_len < 0 or body_len > MAX_API_BODY:
+			_respond_json(c, "413 Payload Too Large", {"ok": false, "error": "Túl nagy kérés."})
+			return
+		var body_start := end + 4
+		if buf.size() < body_start + body_len:
+			return     # wait for the rest of the body
+		if not api_handler.is_valid():
+			_respond_json(c, "404 Not Found", {"ok": false, "error": "Ez a szerver nem kezel profilokat."})
+			return
+		var body: Dictionary = {}
+		if body_len > 0:
+			var parsed: Variant = JSON.parse_string(buf.slice(body_start, body_start + body_len).get_string_from_utf8())
+			if parsed is Dictionary:
+				body = parsed
+		var out: Variant = api_handler.call(method, path, body)
+		if not (out is Dictionary):
+			out = {"ok": false, "error": "Szerverhiba."}
+		_respond_json(c, "404 Not Found" if out.get("_not_found", false) else "200 OK", out)
+		return
+	# WebSocket -> game server (single room) or the room the path names (hub)
+	if path.begins_with("/ws") or String(headers.get("upgrade", "")).to_lower() == "websocket":
+		var port := ws_port
+		if ws_router.is_valid():
+			port = int(ws_router.call(path))
+		if port <= 0:
+			_respond_simple(c, "404 Not Found", "nincs ilyen szoba")
+			return
 		var up := StreamPeerTCP.new()
-		up.connect_to_host("127.0.0.1", ws_port)
+		up.connect_to_host("127.0.0.1", port)
 		up.set_no_delay(true)
 		c.up = up
 		c.state = "proxy_connecting"
@@ -188,6 +224,28 @@ func _serve_file(c: Dictionary, method: String, path: String, accept: String, if
 func _respond_simple(c: Dictionary, status: String, body: String) -> void:
 	var b := ("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;background:#222;color:#ddd'><h2>%s</h2><p>%s</p></body></html>" % [status, body]).to_utf8_buffer()
 	var h := "HTTP/1.1 %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % [status, b.size()]
+	c.head = h.to_utf8_buffer()
+	c.head.append_array(b)
+	c.file = null
+	c.left = 0
+	c.state = "send"
+
+
+## Byte offset of the blank line that ends the HTTP headers, or -1 (the body may be UTF-8, so no String search).
+static func _header_end(buf: PackedByteArray) -> int:
+	var n := buf.size()
+	var i := 0
+	while i + 3 < n:
+		if buf[i] == 13 and buf[i + 1] == 10 and buf[i + 2] == 13 and buf[i + 3] == 10:
+			return i
+		i += 1
+	return -1
+
+
+func _respond_json(c: Dictionary, status: String, data: Dictionary) -> void:
+	data.erase("_not_found")
+	var b := JSON.stringify(data).to_utf8_buffer()
+	var h := "HTTP/1.1 %s\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" % [status, b.size()]
 	c.head = h.to_utf8_buffer()
 	c.head.append_array(b)
 	c.file = null

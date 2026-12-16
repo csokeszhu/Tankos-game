@@ -17,7 +17,8 @@ Tervek:
 
 - Windows és **Godot 4.7.2** (a `Godot_v4.7.2-stable_win64.exe` és a `..._console.exe`) a
   `%USERPROFILE%\Godot` mappában. Letöltés: <https://godotengine.org/download/archive/4.7.2-stable/>.
-- A szobához **ngrok**: <https://ngrok.com/download>, telepítés után `ngrok config add-authtoken <token>`.
+- Az állandó publikus linkhez és a szobákhoz **ngrok**: <https://ngrok.com/download>, telepítés után
+  `ngrok config add-authtoken <token>`.
 - A kész böngészős build a repóban van (`web_build/`), a Godot export-sablonjai csak akkor kellenek, ha a
   játékkódot módosítod és újra kell építeni.
 
@@ -28,53 +29,108 @@ A mappák:
 | `tank_game/` | a Godot-projekt: szkriptek, modellek, hangok, indítók |
 | `web_build/` | a böngészős build, ezt szolgálja ki a szoba szervere |
 
-## Indítás – böngészőből (ajánlott)
+## Indítás – állandó webes kliens (ajánlott)
 
-Dupla katt: [`tank_game/Szoba_letrehozasa.bat`](tank_game/Szoba_letrehozasa.bat). Első indításkor a Godot
-1–2 percig importálja a játék fájljait, utána gyors.
+A játék elsődleges kliense a böngészős felület. A szerver ezen a gépen, Windows-ba való bejelentkezéskor
+automatikusan, látható ablak nélkül indul, az ngrok pedig állandó nyilvános linket ad. A napi használat
+egyetlen asztali parancsikon: **Acelvihar**.
 
-- A gépeden egy konzolablakban elindul a szoba szervere grafika nélkül, könnyített módban
-  (a szerver nem építi fel a látványvilágot, tankvizuálokat, részecskéket és hangokat), és elindul az ngrok is.
-- A böngésző magától megnyílik **hostként** (`http://localhost:8060/?admin=...`). Ezt a linket ne add tovább:
-  aki ezzel lép be, az a host.
-- Ugyanebből a böngészőablakból egyjátékos csatát is indíthatsz a botok ellen (garázs → **CSATA!**).
-- A szoba megszüntetéséhez zárd be a konzolablakot.
+Egyszeri telepítés (ha még nincs):
 
-Akinél a szobát létrehozzák, annál fut a szerver, és ő a host. Ha egy barátod akar szobát nyitni, ő is ezt a
-`.bat`-ot indítja a saját gépén. Ehhez kell neki ez a mappa és a Godot a `%USERPROFILE%\Godot` mappában.
+```powershell
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_install.ps1
+```
 
-Az asztali Godot-kliens ([`tank_game/Inditas.bat`](tank_game/Inditas.bat)) továbbra is működik, de már nincs rá szükség.
+A telepítő beállítja a bejelentkezéskori háttérindítást, létrehozza az asztali **Acelvihar** parancsikont,
+előállítja az owner tokent, és elindítja a szervert. Nem kér adminisztrátori jogot.
+
+- Az **Acelvihar** parancsikon a helyi owner webes klienst nyitja meg
+  (`http://127.0.0.1:8060/?admin=...`). Ez a link ne kerüljön a barátokhoz: aki ezzel nyitja meg az oldalt,
+  bármelyik szobát bezárhatja, és bármelyik szobában vezető lesz.
+- A **publikus link** az ngrok állandó, automatikusan kiosztott dev domainje
+  (`https://<név>.ngrok-free.dev/` vagy `.app`). Ezt kell elküldeni a barátoknak; a szobák meghívó linkje
+  ugyanez `?room=<szoba>` végződéssel. A nyilvános link nem tartalmazza az owner tokent.
+- A szerver egy **központ**: tárolja a játékosprofilokat, és minden szobának külön, grafika nélküli
+  játékszervert indít ugyanezen a gépen (lásd [Profilok és szobák](#profilok-és-szobák)).
+- A böngésző bezárása nem állítja le a szervert; az a következő bejelentkezésig fut, és a
+  háttérfelügyelő újraindítja, ha a játékszerver vagy az ngrok kiesik.
+- A szerver akkor érhető el, ha a gép be van kapcsolva, be van jelentkezve, nem alszik, és van internet.
+- A `Szoba_letrehozasa.bat` már csak ugyanezt a webes klienst nyitja meg. A régi, konzolablakos
+  ideiglenes szobaindító a `tank_game/tools/dev_temp_room.bat` fájlba került (fejlesztői használatra).
+  Az asztali Godot-kliens (`Inditas.bat`) is csak fejlesztői eszköz maradt.
+
+Kezelés (ha kell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_ctl.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_ctl.ps1 -Action restart
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_ctl.ps1 -Action stop
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_ctl.ps1 -Action uninstall
+```
+
+A konfiguráció, a naplók és a játékosprofilok a `%LOCALAPPDATA%\Acelvihar\` alatt vannak (a profilok a
+`data\profiles\` mappában; ezt érdemes időnként lementeni). A `status` nem írja ki az owner tokent. A `stop` csak a mostani futást állítja le; a következő bejelentkezéskor a háttérszerver újraindul.
+Végleges eltávolítás: `-Action uninstall`. Ha a repó mappáját áthelyezed, futtasd újra a telepítőt.
+
+## Profilok és szobák
+
+**Profil.** Aki megnyitja a játékot (a publikus linket vagy az Acelvihar parancsikont), először profilt hoz
+létre: profilnév (3–16 karakter) és jelszó. Később ugyanezzel lép be, bármelyik böngészőből vagy gépről.
+- A profil a **szerveren**, vagyis a tulajdonos gépén tárolódik: XP, szabad XP, ezüst, megvett tankok,
+  kikutatott és megvett modulok, felszerelés, csatastatisztika. Minden kutatás, vásárlás, modulcsere és
+  csatajutalom azonnal a szerverre kerül.
+- A jelszót a szerver csak sózott, ismételt HMAC-SHA256 kivonatként tárolja, magát a jelszót soha.
+  Öt hibás próbálkozás után az adott névre fél percig nem lehet belépni.
+- A böngésző megjegyzi a belépést, így legközelebb egyből a garázs jön. Másik profilhoz a garázs felső
+  sávjának **Kijelentkezés** gombja visz. A grafikai, hang- és célkereszt-beállítások böngészőnként
+  tárolódnak, nem a profilban.
+- A lobbiban a profilnév látszik, ezért a Beállítások fülön a név itt nem szerkeszthető.
+
+**Szobák.** A garázs **SZOBÁK** gombja nyitja a szobák menüjét:
+- a listában minden nyitott szoba látszik: neve, létrehozója, a bent lévő játékosok, a csapatméret, a botok
+  nehézsége, és hogy lobbiban vannak-e vagy csata folyik. A lista kétmásodpercenként frissül;
+- **CSATLAKOZÁS**: belépés a szoba lobbijába (csata közben is, ilyenkor a lobbiban vársz a következő csatáig);
+- **Új szoba**: bárki létrehozhat szobát névvel, csapatmérettel (1 vs 1 – 7 vs 7) és botnehézséggel; a
+  létrehozó egyből belép, és ő a szoba vezetője (HOST). Egy profilnak egyszerre egy szobája lehet, és
+  egyszerre legfeljebb 8 szoba lehet nyitva;
+- **Bezárás**: a saját szobádat (az owner linkkel bármelyiket) megszüntetheted, a bent lévők visszakerülnek
+  a garázsba.
+
+A szoba **meghívó linkje** a lobbi tetején, a **Meghívó link** alatt van (`https://…/?room=<szoba>`). Aki ezt
+nyitja meg, belépés vagy regisztráció után egyből abba a szobába kerül. Ha a vezető kilép, a szobában
+legrégebben bent lévő játékos lesz a vezető; a létrehozó visszatérve visszakapja. Az üresen maradt szoba
+másfél perc múlva magától bezárul.
 
 ## Többjátékos mód
 
-**Host (aki a szobát létrehozta):**
-1. A lobbi tetején megjelenik a **meghívó link** (`https://....ngrok-free.app/`). A **Link másolása**
-   gombbal küldd el a barátaidnak.
-2. Ha mindenki **KÉSZ**, nyomd meg a **CSATA INDÍTÁSA** gombot. A szabad helyeket botok töltik ki
+**Csata a barátokkal:**
+1. Valaki a **SZOBÁK → Új szoba** résszel létrehoz egy szobát, és elküldi a meghívó linket, vagy a többiek a
+   listából lépnek be.
+2. A lobbiban mindenki tankot és csapatot választ, majd **KÉSZ VAGYOK**.
+3. Ha mindenki **KÉSZ**, a vezető megnyomja a **CSATA INDÍTÁSA** gombot. A szabad helyeket botok töltik ki
    (1 vs 1-től 7 vs 7-ig állítható), a botok nehézsége is állítható.
 
-**Barátok:** megnyitják a linket a böngészőben (Chrome, Edge vagy Firefox), és a játék betölt (kb. 100 MB).
-Ezután a **BELÉPÉS A SZOBÁBA** gombbal bejutnak a lobbiba, ahol tankot és csapatot választanak, majd **KÉSZ**.
-Az ngrok ingyenes linkjénél az első megnyitáskor egy figyelmeztető oldal jön: **Visit Site**.
-A böngésző megjegyzi a nevet, a grafikai beállítást, a célkeresztet és a teljes játékosprofilt (kutatások,
-modulok, ezüst, XP). A saját tankot és moduljait a lobbi alsó sávjában is állíthatod.
+**Barátok:** megnyitják a linket a böngészőben (Chrome, Edge vagy Firefox), a játék betölt (kb. 100 MB),
+majd profilt hoznak létre vagy belépnek. Az ngrok ingyenes linkjénél az első megnyitáskor egy figyelmeztető
+oldal jön: **Visit Site**. A saját tankot és moduljait a lobbi alsó sávjában is állíthatod.
 
 Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. Az Esc elengedi, és megnyitja a menüt.
 
 **Hogyan működik:**
-- A host gépén futó szerver vezérli a csatát: botok, lövedékek, találat, sérülés, felderítés, bázisfoglalás.
+- A tulajdonos gépén fut a **központ** (`--hub`): kiszolgálja a böngészős buildet és a JSON API-t
+  (`/api/...`: profilok, szobák) a 8060-as porton, és minden szobának külön, grafika nélküli Godot-folyamatot
+  indít a 9100-as porttól felfelé. A böngésző a `/ws/<szoba>` címen csatlakozik, ezt a központ továbbítja a
+  szoba szerverének, ezért továbbra is elég **egy** `ngrok http 8060` alagút. Egy szobafolyamat kb. 130 MB
+  memóriát használ.
+- A szoba szervere vezérli a csatát: botok, lövedékek, találat, sérülés, felderítés, bázisfoglalás.
 - Mindenki a saját tankját a saját gépén vezeti, így az irányítás késleltetés nélküli.
 - A többi tank 20 Hz-es, szerveridő-bélyeges állapotfrissítésből, simítva (interpolálva) mozog; a
   protokollverzió 5, ezért a szoba minden résztvevőjének azonos build kell.
-- A szerver egyetlen porton (8060) szolgálja ki a böngészős buildet, és a `/ws` WebSocket-forgalmat is ezen a
-  porton továbbítja a játékszervernek (9080). Ezért elég **egy** `ngrok http 8060` alagút.
-- Ha egy játékos kilép, a tankját egy bot veszi át. Ha a host bezárja a böngészőt, a szoba megmarad, és
-  ő a host linkkel visszaléphet. A konzolablak bezárásával a szoba megszűnik.
-- Ha az ngrok nem indul el magától, indítsd el kézzel egy terminálban:
-  ```powershell
-  ngrok http 8060
-  ```
-  A játék magától megtalálja a linket.
+- Ha egy játékos kilép, a tankját egy bot veszi át. A szoba addig marad nyitva, amíg van benne valaki
+  (utána másfél percig); ha a központ leáll vagy újraindul, a szobái maguktól bezárulnak.
+- Az ngrok agentet a háttérfelügyelő kezeli és újraindítja. Ha a publikus link mégsem él, a
+  `always_on_ctl.ps1 -Action status` és a `%LOCALAPPDATA%\Acelvihar\logs\` naplói segítenek; kézi
+  `ngrok http 8060` indítása az állandó szerver mellé nem szükséges.
 
 **Teljesítmény (böngésző):**
 - Valódi GPU-n, Chrome-ban, High fokozaton, 7 vs 7 csatában, 75 Hz-es kijelzőn a stabil szakaszban
@@ -109,8 +165,15 @@ Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. 
 powershell -ExecutionPolicy Bypass -File tank_game\tools\build_web.ps1
 ```
 
-A build a `web_build` mappába kerül, a szerver innen szolgálja ki. A böngésző magától észreveszi az új
-buildet. Ehhez kellenek a Godot 4.7.2 export-sablonjai (Godot szerkesztő → Editor → Manage Export Templates).
+A build a `web_build` mappába kerül, a szerver innen szolgálja ki. A böngésző a frissítés utáni újratöltéssel
+észreveszi az új buildet; a szerveroldali kód frissítéséhez (és így a biztosan új build kiszolgálásához)
+indítsd újra a háttérszervert:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tank_game\tools\always_on\always_on_ctl.ps1 -Action restart
+```
+
+Ehhez kellenek a Godot 4.7.2 export-sablonjai (Godot szerkesztő → Editor → Manage Export Templates).
 
 **Gellert („pattanás”) a páncél függvényében:**
 - 70° fölött a lövedék mindig lepattan, kivéve, ha a kaliber a páncél háromszorosánál nagyobb (átfedés, overmatch).
@@ -210,11 +273,15 @@ A `tank_game/` mappán belül:
 | `scripts/fx_pool.gd`, `perf_probe.gd` | effekt-/fénykészlet és a böngészős/asztali mérési napló |
 | `assets/tanks/*` | a Blenderből exportált `.glb` modellek (teljes és távoli, egyszerűsített), sütött textúrák, `.json` leírók |
 | `assets/sounds/*` | szintetizált hangeffektek |
-| `scripts/net.gd`, `lobby.gd`, `web_server.gd` | többjátékos réteg, lobbi, beépített webszerver |
+| `scripts/net.gd`, `lobby.gd`, `web_server.gd` | többjátékos réteg, lobbi, beépített webszerver (JSON API, szobánkénti WebSocket-továbbítás) |
+| `scripts/hub.gd`, `profile_store.gd` | központ: szobák indítása és listája, szerveroldali profilok |
+| `scripts/api.gd`, `profile_screen.gd`, `rooms_panel.gd` | böngésző: központ-API, belépés / új profil, Szobák menü |
 | `scripts/warmup.gd` | böngésző: csatatér- és shader-előkészítés a lobbiban |
 | `tools/build_web.ps1`, `tools/webgl_patch.js`, `tools/web_perf.js` | böngészős build, WebGL-gyorsítás és opcionális böngészős mérés |
+| `tools/always_on/` | állandó háttérszerver: felügyelő, telepítő, kezelő scriptek és rejtett indítók |
+| `tools/dev_temp_room.bat` | fejlesztői, ideiglenes konzolablakos szoba (nem az állandó szerver) |
 | `tests/` | headless regressziós és benchmark tesztek (a webes buildből kizárva) |
-| `Szoba_letrehozasa.bat` | szoba indítása: háttérszerver + ngrok + böngésző hostként |
+| `Szoba_letrehozasa.bat` | kompatibilitási indító: az owner webes klienst nyitja meg |
 
 ## Fejlesztői tesztkapcsolók
 
@@ -223,8 +290,11 @@ A `tank_game/` mappán belül:
 Fejlesztői felülethez: `--tab=garage|research|settings`, `--research-tank=<id>`, `--tank=<id>`,
 `--no-profile` (nem ír profilt), `--profile=<útvonal>`, `--settings=<útvonal>`.
 
-Szerver: `--headless --path tank_game -- --dedicated --admin-token=<kód> --http-port=<port> --ws-port=<port> --no-ngrok --perf`;
+Központ (profilok + szobák): `--headless --path tank_game -- --hub --admin-token=<kód> --http-port=<port> --room-port-base=<port> --data-dir=<mappa> --max-rooms=<db> --no-ngrok --no-profile --public-url=<url>`.
+A szobafolyamatokat a központ indítja (`--dedicated --no-web --room-id=... --ws-port=...`), kézzel nem kell.
+Egyszobás szerver (régi mód, `tools/dev_temp_room.bat`): `--headless --path tank_game -- --dedicated --admin-token=<kód> --http-port=<port> --ws-port=<port> --no-ngrok --public-url=<url> --perf`;
 automatikus csataindítás tesztekhez: `--host=<játékosszám> --startdelay=<mp>`.
+Asztali kliens a központhoz (teszt): `-- --api-base=http://127.0.0.1:<port>`.
 Böngészős URL-paraméterek: `?autojoin=1&bot=1&perf=1&q=0..2&shaderlog=1`.
 Méréshez: `--perf --perf-skip=<mp> --bench=<mp> --seed=<szám>`, illetve böngészőben
 `?battle&bot=1&q=2&perf=1&perf-skip=8&bench=20&seed=42`. A `perf-skip` a betöltés és az első
@@ -244,6 +314,7 @@ godot --headless --path tank_game res://tests/test_frustum.tscn -- --no-profile 
 godot --headless --path tank_game res://tests/test_modules.tscn -- --no-profile   # moduladatok, modell/löveg egyezés
 godot --headless --path tank_game res://tests/test_progression.tscn -- --no-profile # profil, kutatás, jutalom
 godot --headless --path tank_game res://tests/test_settings.tscn -- --no-profile  # beállítás- és célkereszt-mentés
+godot --headless --path tank_game res://tests/test_server_profile.tscn -- --no-profile  # szerverprofilok: fiók, jelszó, műveletek, mentés
 ```
 
 ## Korlátok
@@ -254,9 +325,21 @@ godot --headless --path tank_game res://tests/test_settings.tscn -- --no-profile
   látja a célpontot a találat pillanatában), a blokkolt sebzés a nem átütő találat névleges sebzése; a
   bázisvédelmi pont a foglalás csökkentéséért járó pontszám. A csata utáni elszámolás ezeket a közelítő
   értékeket használja.
-- Többjátékosnál a host gépe a szerver: ha lassú a netje, mindenkinél akadhat.
-- Az ngrok ingyenes csomagjának havi adatforgalmi kerete van; a nyolc tank textúráival a böngészős
-  build betöltése kb. 100 MB.
+- Többjátékosnál a tulajdonos gépe a szerver: ha lassú a netje, mindenkinél akadhat.
+- Az állandó szerver csak bejelentkezett, ébren lévő gépen és internetkapcsolattal érhető el; alvás,
+  kikapcsolás vagy logoff után a publikus link nem elérhető. A következő bejelentkezéskor a rendszer
+  automatikusan újraindítja.
+- Az ngrok ingyenes csomagja havi 1 GB forgalmat ad (kb. 10 teljes böngészőbetöltés); a nyolc tank
+  textúráival a böngészős build betöltése kb. 100 MB. A keret kimerülése után a publikus link a hónap
+  végéig nem elérhető, a helyi owner kliens viszont tovább működik.
+- A publikus linket bárki megnyithatja, aki ismeri; a tulajdonosi (owner) belépéshez szükséges token csak
+  a helyi `%LOCALAPPDATA%\Acelvihar\server.json` fájlban és az owner URL-ben van, a nyilvános linkben nem.
+  Profilt bárki létrehozhat, aki a linket ismeri.
+- A csatajutalmat a játékos böngészője számolja a szerver hiteles csatastatisztikájából, és küldi el a
+  központnak; a központ ésszerű határok közé szorítja, és 20 másodpercenként legfeljebb egyet fogad el.
+  Baráti körben ez elég; egy módosított klienssel ettől még lehetne csalni.
+- Elfelejtett jelszó: a profil a `%LOCALAPPDATA%\Acelvihar\data\profiles\<azonosító>.json` fájlban van; új
+  jelszót csak új profillal lehet kérni (vagy a fájl törlésével a név felszabadul).
 - A böngészős verzió WebGL-lel (Compatibility renderer) fut, ezért ott nincs SSAO.
 - Önálló `.exe` exportjához a Godot export-sablonjait le kell tölteni (Editor → Export).
 - A hangok szintetizáltak, nem felvételek.

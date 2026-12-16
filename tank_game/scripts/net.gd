@@ -34,6 +34,21 @@ var net_peer: WebSocketMultiplayerPeer
 var dedicated := false
 var owner_id := 1
 var admin_token := ""
+var external_public_url := ""
+## Room hub (always-on server): profiles + room list; it starts one dedicated room process per room (see hub.gd).
+var hub_mode := false
+## Room process started by the hub: no web server of its own, writes its state for the hub's room list.
+var room_id := ""
+var room_name := ""
+var room_status_path := ""
+var no_web := false
+var _hub_check: HTTPRequest
+var _hub_misses := 0
+var join_token := ""              # owner token of the room we are joining (room creator), see Api.join_room
+const MAX_HUMANS := 14
+const ROOM_IDLE_QUIT := 90.0
+var _room_tick := 0.0
+var _room_empty_for := 0.0
 
 
 func _ready() -> void:
@@ -45,8 +60,20 @@ func _ready() -> void:
 			WS_PORT = int(a.substr(10))
 		elif a == "--dedicated":
 			dedicated = true
+		elif a == "--hub":
+			hub_mode = true
+		elif a == "--no-web":
+			no_web = true
+		elif a.begins_with("--room-id="):
+			room_id = a.substr(10)
+		elif a.begins_with("--room-name="):
+			room_name = a.substr(12).uri_decode()
+		elif a.begins_with("--room-status="):
+			room_status_path = a.substr(14)
 		elif a.begins_with("--admin-token="):
 			admin_token = a.substr(14)
+		elif a.begins_with("--public-url="):
+			external_public_url = a.substr(13)
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -56,6 +83,11 @@ func _ready() -> void:
 	http.timeout = 3.0
 	add_child(http)
 	http.request_completed.connect(_on_ngrok_api)
+	if room_id != "":
+		_hub_check = HTTPRequest.new()
+		_hub_check.timeout = 3.0
+		add_child(_hub_check)
+		_hub_check.request_completed.connect(_on_hub_check)
 
 
 func _notification(what: int) -> void:
@@ -102,23 +134,39 @@ func host(p_name: String) -> String:
 		var c := Crypto.new()
 		admin_token = c.generate_random_bytes(6).hex_encode()
 	chat = []
-	web = load("res://scripts/web_server.gd").new()
-	web.name = "WebServer"
-	add_child(web)
-	var dir := ProjectSettings.globalize_path("res://").path_join("../web_build").simplify_path()
-	var e2: int = web.start(HTTP_PORT, dir, WS_PORT)
 	local_url = "http://localhost:%d/" % HTTP_PORT
-	if e2 != OK:
-		_set_status("A webszerver nem indult el a %d-es porton (%s)." % [HTTP_PORT, error_string(e2)])
-	elif not FileAccess.file_exists(dir.path_join("index.html")):
-		_set_status("Figyelem: hiányzik a böngészős build (web_build). Futtasd: tank_game\\tools\\build_web.ps1")
+	if room_name != "":
+		settings["room_name"] = room_name
+	if not no_web:
+		web = load("res://scripts/web_server.gd").new()
+		web.name = "WebServer"
+		add_child(web)
+		var dir := ProjectSettings.globalize_path("res://").path_join("../web_build").simplify_path()
+		var e2: int = web.start(HTTP_PORT, dir, WS_PORT)
+		if e2 != OK:
+			_set_status("A webszerver nem indult el a %d-es porton (%s)." % [HTTP_PORT, error_string(e2)])
+		elif not FileAccess.file_exists(dir.path_join("index.html")):
+			_set_status("Figyelem: hiányzik a böngészős build (web_build). Futtasd: tank_game\\tools\\build_web.ps1")
 	_start_ngrok()
+	_write_room_status()
 	_broadcast_lobby()
 	return ""
 
 
 func _start_ngrok() -> void:
 	public_url = ""
+	if room_id != "":
+		# room of the hub: the invite link is the hub's link plus the room id
+		var base := external_public_url.trim_suffix("/") + "/" if external_public_url != "" else local_url
+		public_url = base + "?room=" + room_id
+		ngrok_poll = 0.0
+		_set_status("Szoba: " + room_name)
+		return
+	if external_public_url != "":
+		public_url = external_public_url.trim_suffix("/") + "/"
+		ngrok_poll = 0.0
+		_set_status("Az állandó szerver fut: " + public_url)
+		return
 	if OS.get_cmdline_user_args().has("--no-ngrok"):
 		_set_status("Helyi teszt mód (ngrok nélkül): " + local_url)
 		return
@@ -129,6 +177,8 @@ func _start_ngrok() -> void:
 
 
 func _process(dt: float) -> void:
+	if room_id != "" and online and is_host:
+		_room_process(dt)
 	if not (online and is_host) or public_url != "" or ngrok_poll <= 0.0:
 		return
 	ngrok_poll -= dt
@@ -176,6 +226,69 @@ func _on_ngrok_api(result: int, code: int, _headers: PackedStringArray, body: Pa
 	ngrok_poll = 1.0
 
 
+## Room process: keep the hub's room list up to date, and quit when the hub is gone or the room stays empty.
+func _room_process(dt: float) -> void:
+	_room_empty_for = _room_empty_for + dt if players.is_empty() else 0.0
+	_room_tick -= dt
+	if _room_tick > 0.0:
+		return
+	_room_tick = 2.0
+	_write_room_status()
+	if _room_empty_for > ROOM_IDLE_QUIT:
+		print("A szoba %d másodperce üres - bezárul." % int(ROOM_IDLE_QUIT))
+		_quit_room()
+		return
+	if _hub_check.get_http_client_status() == HTTPClient.STATUS_DISCONNECTED:
+		_hub_check.request("http://127.0.0.1:%d/api/room_alive" % HTTP_PORT, PackedStringArray(["Content-Type: application/json"]),
+			HTTPClient.METHOD_POST, JSON.stringify({"id": room_id, "token": admin_token}))
+
+
+## The hub answers whether it still runs this room; a restarted hub (or none at all) means the room is orphaned.
+func _on_hub_check(result: int, _code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS:
+		_hub_misses += 1
+		if _hub_misses >= 8:
+			print("A központ nem érhető el - a szoba bezárul.")
+			_quit_room()
+		return
+	var j: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if j is Dictionary and not bool(j.get("ok", false)):
+		print("A központ már nem tartja nyilván a szobát - a szoba bezárul.")
+		_quit_room()
+		return
+	_hub_misses = 0
+
+
+func _quit_room() -> void:
+	if room_status_path != "" and FileAccess.file_exists(room_status_path):
+		DirAccess.remove_absolute(room_status_path)
+	leave()
+	get_tree().quit()
+
+
+func _write_room_status() -> void:
+	if room_status_path == "" or not is_host:
+		return
+	var names: Array = []
+	var ids: Array = players.keys()
+	ids.sort()
+	for id in ids:
+		names.append(str(players[id].name))
+	var owner_name := str(players[owner_id].name) if players.has(owner_id) else ""
+	var data := {"id": room_id, "name": room_name, "players": names, "owner_name": owner_name,
+		"in_battle": in_battle, "team_size": int(settings.get("team_size", 5)),
+		"difficulty": int(settings.get("difficulty", 1)), "t": Time.get_unix_time_from_system()}
+	var tmp := room_status_path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(data))
+	f.close()
+	if FileAccess.file_exists(room_status_path):
+		DirAccess.remove_absolute(room_status_path)
+	DirAccess.rename_absolute(tmp, room_status_path)
+
+
 func _kill_ngrok() -> void:
 	if ngrok_pid > 0:
 		OS.kill(ngrok_pid)
@@ -209,7 +322,7 @@ func page_ws_url() -> String:
 
 func join(url: String, p_name: String) -> String:
 	leave()
-	var ws := url if url.begins_with("ws") and url.ends_with("/ws") else to_ws_url(url)
+	var ws := url if url.begins_with("ws://") or url.begins_with("wss://") else to_ws_url(url)
 	if ws == "":
 		return "Adj meg egy címet (a meghívó linket)."
 	net_peer = WebSocketMultiplayerPeer.new()
@@ -246,10 +359,11 @@ func leave() -> void:
 
 func _on_connected() -> void:
 	_set_status("Kapcsolódva, belépés a lobbiba...")
-	var token := ""
-	for a in Game.dbg_args:
-		if a.begins_with("--admin="):
-			token = a.substr(8)
+	var token := join_token
+	if token == "":
+		for a in Game.dbg_args:
+			if a.begins_with("--admin="):
+				token = a.substr(8)
 	_register.rpc_id(1, my_name, Game.selected_tank, PROTOCOL, token, Game.get_loadout(Game.selected_tank))
 
 
@@ -281,6 +395,12 @@ func _on_peer_disconnected(id: int) -> void:
 		players.erase(id)
 	if id == owner_id:
 		owner_id = 0     # the room creator left - the room waits until they come back
+		if room_id != "" and not players.is_empty():
+			# hub room: the longest-present player takes over (the creator gets it back on rejoining)
+			var rest: Array = players.keys()
+			rest.sort()
+			_set_owner(int(rest[0]))
+			add_chat_system("%s lett a szoba vezetője." % players[owner_id].name)
 	var b := battle()
 	if b:
 		b.net_peer_left(id)
@@ -295,6 +415,9 @@ func _register(p_name: String, tank: String, proto: int, token: String, loadout:
 	var id := multiplayer.get_remote_sender_id()
 	if proto != PROTOCOL:
 		_kicked.rpc_id(id, "Eltérő játékverzió - frissítsd az oldalt (Ctrl+F5).")
+		return
+	if players.size() >= MAX_HUMANS:
+		_kicked.rpc_id(id, "A szoba megtelt (%d játékos)." % MAX_HUMANS)
 		return
 	var n := p_name.strip_edges().substr(0, 16)
 	if n == "":
@@ -408,6 +531,7 @@ func _broadcast_lobby() -> void:
 		return
 	if is_host:
 		_lobby_state.rpc(players, settings, public_url, in_battle, owner_id)
+		_write_room_status()
 	lobby_updated.emit()
 
 

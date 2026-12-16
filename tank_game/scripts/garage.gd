@@ -56,6 +56,10 @@ var _mp_name_edit: LineEdit
 var _mp_status: Label
 var _battle_modal: Control
 var _quit_btn: Button
+var _rooms_panel: RoomsPanel
+var _account_lbl: Label
+var _toast: Label
+var _toast_t := 0.0
 
 
 func _ready() -> void:
@@ -75,6 +79,19 @@ func _ready() -> void:
 	_switch_tab(initial_tab)
 	if initial_tab == "research" and research_tank != "":
 		research_panel.focus_tank(research_tank)
+	Game.profile_synced.connect(_on_profile_synced)
+	Api.sync_failed.connect(_show_toast)
+	if Api.enabled and Game.remote_profile:
+		if Game.pending_room != "":
+			var rid := Game.pending_room
+			Game.pending_room = ""
+			_rooms_panel.open()
+			_rooms_panel.join_room(rid)
+		elif Game.reopen_rooms:
+			_rooms_panel.open()
+			if Net.status != "":
+				_show_toast(Net.status)
+	Game.reopen_rooms = false
 
 
 # ============================================================================ 3D scene
@@ -197,6 +214,10 @@ func _build_scene() -> void:
 
 
 func _process(dt: float) -> void:
+	if _toast_t > 0.0:
+		_toast_t -= dt
+		if _toast_t <= 0.0:
+			_toast.visible = false
 	if spin and turntable.visible:
 		turntable.rotation.y += dt * 0.22
 	var target := Vector3(0.3, 1.25, 0)
@@ -208,7 +229,10 @@ func _process(dt: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("pause"):
-		if _mp_modal and _mp_modal.visible:
+		if _rooms_panel and _rooms_panel.visible:
+			_rooms_panel.visible = false
+			get_viewport().set_input_as_handled()
+		elif _mp_modal and _mp_modal.visible:
 			_mp_modal.visible = false
 			get_viewport().set_input_as_handled()
 		elif _battle_modal and _battle_modal.visible:
@@ -219,7 +243,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
-			and _current_tab == "garage" and not _mp_modal.visible and not _battle_modal.visible:
+			and _current_tab == "garage" and not _mp_modal.visible and not _battle_modal.visible \
+			and not _rooms_panel.visible:
 		turntable.rotation.y += event.relative.x * 0.008
 		spin = false
 
@@ -278,6 +303,17 @@ func _build_ui() -> void:
 	top_h.add_child(_silver_lbl)
 	_xp_lbl = UIStyle.label("", 16, Color(0.75, 0.85, 1.0))
 	top_h.add_child(_xp_lbl)
+	if Api.enabled and Game.remote_profile:
+		_account_lbl = UIStyle.label("PROFIL  " + Api.account_name, 16, UIStyle.TEXT)
+		_account_lbl.tooltip_text = "A profilod a szerveren tárolódik."
+		top_h.add_child(_account_lbl)
+		var logout := UIStyle.button("Kijelentkezés")
+		logout.custom_minimum_size = Vector2(120, 34)
+		logout.add_theme_font_size_override("font_size", 13)
+		logout.pressed.connect(func():
+			await Api.logout()
+			Game.goto_profile())
+		top_h.add_child(logout)
 	_quit_btn = UIStyle.button("Kilépés")
 	_quit_btn.custom_minimum_size = Vector2(86, 34)
 	_quit_btn.add_theme_font_size_override("font_size", 13)
@@ -369,10 +405,17 @@ func _build_ui() -> void:
 	_battle_btn.add_theme_color_override("font_color", UIStyle.GOLD)
 	_battle_btn.pressed.connect(_start_battle)
 	buttons.add_child(_battle_btn)
-	_mp_btn = UIStyle.button("Szoba / barátok")
-	_mp_btn.custom_minimum_size = Vector2(190, 46)
+	if Api.enabled and Game.remote_profile:
+		_mp_btn = UIStyle.button("SZOBÁK", true)
+		_mp_btn.tooltip_text = "Szobák a barátokkal: létrehozás és csatlakozás"
+		_mp_btn.custom_minimum_size = Vector2(190, 50)
+		_mp_btn.add_theme_font_size_override("font_size", 22)
+		_mp_btn.pressed.connect(func(): _rooms_panel.open())
+	else:
+		_mp_btn = UIStyle.button("Szoba / barátok")
+		_mp_btn.custom_minimum_size = Vector2(190, 46)
+		_mp_btn.pressed.connect(_open_mp)
 	_mp_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_mp_btn.pressed.connect(_open_mp)
 	buttons.add_child(_mp_btn)
 	_gear_btn = UIStyle.button("Beáll.")
 	_gear_btn.tooltip_text = "Csata beállításai (csapatméret, botok nehézsége)"
@@ -396,6 +439,16 @@ func _build_ui() -> void:
 
 	_build_mp_modal()
 	_build_battle_modal()
+	_rooms_panel = RoomsPanel.new()
+	_rooms_panel.visible = false
+	ui_root.add_child(_rooms_panel)
+	_toast = UIStyle.label("", 15, Color(1.0, 0.8, 0.5))
+	_toast.add_theme_stylebox_override("normal", UIStyle.style_box(UIStyle.BG_SOLID, 6, true))
+	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_anchor(_toast, 0.5, 0, 0.5, 0, -320, 74, 320, 110)
+	_toast.visible = false
+	ui_root.add_child(_toast)
 	_refresh_resources()
 
 
@@ -529,7 +582,34 @@ func _open_battle_settings() -> void:
 	_battle_modal.visible = true
 
 
+func _show_toast(msg: String) -> void:
+	if _toast == null or msg == "":
+		return
+	_toast.text = msg
+	_toast.visible = true
+	_toast_t = 5.0
+
+
+## The server answered a profile action (or a reward): show its authoritative state.
+func _on_profile_synced() -> void:
+	if not is_inside_tree():
+		return
+	_refresh_resources()
+	_refresh_tank_row()
+	var id := Game.selected_tank
+	var shown := str(tank.spec.get("id", "")) if tank and is_instance_valid(tank) else ""
+	if shown != id or (Game.MODULES.has(id) and tank.spec.get("loadout", {}) != Game.get_loadout(id)):
+		_show_tank(id)
+	else:
+		_refresh_modules()
+		_refresh_stats()
+	if research_panel.visible:
+		research_panel.refresh()
+
+
 func _close_popups() -> void:
+	if _rooms_panel:
+		_rooms_panel.visible = false
 	if _mp_modal:
 		_mp_modal.visible = false
 	if _battle_modal:

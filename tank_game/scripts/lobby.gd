@@ -11,6 +11,7 @@ const MODULE_SLOTS := [
 ]
 
 var root: Control
+var title_lbl: Label
 var status_lbl: Label
 var link_edit: LineEdit
 var link_box: VBoxContainer
@@ -82,7 +83,8 @@ func _build() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 16)
 	main.add_child(head)
-	head.add_child(UIStyle.title("ACÉLVIHAR  •  LOBBI"))
+	title_lbl = UIStyle.title("ACÉLVIHAR  •  LOBBI")
+	head.add_child(title_lbl)
 	status_lbl = UIStyle.label("", 14, UIStyle.MUTED)
 	status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -263,6 +265,7 @@ func _on_tank_selected(i: int) -> void:
 		return
 	var id := str(tank_ids[i])
 	Game.selected_tank = id
+	Game.preferred_tank = id
 	Game.save_settings()
 	Net.request("tank", id)
 	Net.request("loadout", Game.get_loadout(id))
@@ -328,6 +331,8 @@ func _refresh() -> void:
 	if not is_inside_tree() or status_lbl == null:
 		return
 	status_lbl.text = Net.status
+	var rn := str(Net.settings.get("room_name", ""))
+	title_lbl.text = ("SZOBA  •  " + rn) if rn != "" else "ACÉLVIHAR  •  LOBBI"
 	# invite link
 	var url := Net.public_url
 	if url == "" and Net.is_host:
@@ -436,4 +441,5 @@ func _player_row(id: int, p: Dictionary) -> PanelContainer:
 
 func _on_leave() -> void:
 	Net.leave()
+	Net.status = ""       # left on purpose: nothing to report in the garage
 	Game.goto_garage()

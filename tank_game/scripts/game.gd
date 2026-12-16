@@ -49,6 +49,16 @@ var profile_path := PROFILE_PATH
 var profile := {}
 var profile_enabled := true
 var settings_path := "user://settings.cfg"
+## Server profile mode (the page is served by the room hub): the profile lives on the server. Local changes are
+## applied at once for a responsive UI and every action is also sent to the server (Api), whose answer is final.
+var remote_profile := false
+## Hub only: when set, save_profile() calls this instead of writing a file (see ProfileStore.with_profile).
+var profile_sink: Callable
+var account_token := ""        # remembered login of the server profile (browser: IndexedDB per site)
+var pending_room := ""         # ?room=<id> in the invite link: join it after logging in
+var preferred_tank := ""       # the remembered tank, restored once the server profile (which may own it) arrives
+var reopen_rooms := false      # back in the garage after a room: show the Szobák menu again
+signal profile_synced
 
 
 var shot_path := ""
@@ -91,6 +101,8 @@ func _ready() -> void:
 		for part in q.trim_prefix("?").split("&"):
 			if part.begins_with("q="):
 				quality = int(part.substr(2))
+			elif part.begins_with("room="):
+				pending_room = part.substr(5).uri_decode()
 			elif part != "":
 				dbg_args.append("--" + part)
 	for a in OS.get_cmdline_user_args():
@@ -207,6 +219,17 @@ func goto_garage() -> void:
 	g.set_script(load("res://scripts/garage.gd"))
 	g.name = "Garage"
 	_switch(g)
+
+
+## Server profile login / registration screen.
+func goto_profile() -> void:
+	_drop_warmup()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().paused = false
+	var p := Node.new()
+	p.set_script(load("res://scripts/profile_screen.gd"))
+	p.name = "Profile"
+	_switch(p)
 
 
 func goto_battle() -> void:
@@ -538,13 +561,44 @@ func _normalize_profile() -> void:
 
 
 func save_profile() -> void:
-	if not profile_enabled:
+	if profile_sink.is_valid():
+		profile_sink.call()
+		return
+	if remote_profile or not profile_enabled:
 		return
 	var f := FileAccess.open(profile_path, FileAccess.WRITE)
 	if f == null:
 		push_warning("Nem írható a profil: %s" % profile_path)
 		return
 	f.store_string(JSON.stringify(profile, "\t"))
+
+
+## Server profile mode: forward a successful local action to the server (no-op otherwise).
+func _sync(op: String, args: Array) -> void:
+	if remote_profile and not profile_sink.is_valid():
+		Api.push_action(op, args)
+
+
+## Install the profile the server sent (login, or the authoritative answer to an action).
+func apply_server_profile(p: Dictionary) -> void:
+	profile = p.duplicate(true)
+	if profile.is_empty():
+		profile = _default_profile()
+	_normalize_profile()
+	if owns_tank(preferred_tank):
+		selected_tank = preferred_tank
+	if not owns_tank(selected_tank):
+		selected_tank = _first_owned_tank()
+	profile_synced.emit()
+
+
+## Logged out of the server profile: back to the local (browser) profile until the next login.
+func use_local_profile() -> void:
+	remote_profile = false
+	load_profile()
+	if not owns_tank(selected_tank):
+		selected_tank = _first_owned_tank()
+	profile_synced.emit()
 
 
 func tank_state(tank_id: String) -> Dictionary:
@@ -614,6 +668,7 @@ func set_selected_tank(tank_id: String) -> bool:
 	if not owns_tank(tank_id):
 		return false
 	selected_tank = tank_id
+	preferred_tank = tank_id
 	save_settings()
 	return true
 
@@ -654,6 +709,7 @@ func set_loadout_slot(tank_id: String, slot: String, module_id: String) -> bool:
 		lo[slot] = module_id
 	st["loadout"] = _sanitize_owned_loadout(tank_id, lo, bought)
 	save_profile()
+	_sync("set_loadout_slot", [tank_id, slot, module_id])
 	return true
 
 
@@ -753,6 +809,7 @@ func research_module(tank_id: String, module_id: String) -> bool:
 	var st := tank_state(tank_id)
 	st["researched"].append(module_id)
 	save_profile()
+	_sync("research_module", [tank_id, module_id])
 	return true
 
 
@@ -772,6 +829,7 @@ func buy_module(tank_id: String, module_id: String) -> bool:
 	profile["silver"] = int(profile.get("silver", 0)) - int(cost.get("silver", 0))
 	tank_state(tank_id)["bought"].append(module_id)
 	save_profile()
+	_sync("buy_module", [tank_id, module_id])
 	return true
 
 
@@ -802,6 +860,7 @@ func research_tank(tank_id: String) -> bool:
 	if not profile["researched_tanks"].has(tank_id):
 		profile["researched_tanks"].append(tank_id)
 	save_profile()
+	_sync("research_tank", [tank_id])
 	return true
 
 
@@ -829,6 +888,7 @@ func buy_tank(tank_id: String) -> bool:
 				st["bought"].append(mid)
 		st["loadout"] = default_loadout(tank_id)
 	save_profile()
+	_sync("buy_tank", [tank_id])
 	return true
 
 
@@ -871,6 +931,7 @@ func battle_reward(tank_id: String, stats: Dictionary, result: String) -> Dictio
 	if won:
 		profile["stats"]["wins"] = int(profile["stats"].get("wins", 0)) + 1
 	save_profile()
+	_sync("battle_reward", [tank_id, stats, result])
 	var reward := {
 		"tank_id": tank_id,
 		"tank_xp": tank_xp,
@@ -898,6 +959,7 @@ func load_settings() -> void:
 		var tk := str(c.get_value("player", "tank", selected_tank))
 		if TANK_BASE.has(tk):
 			selected_tank = tk
+			preferred_tank = tk
 		quality = int(c.get_value("graphics", "quality", quality))
 		mouse_sensitivity = float(c.get_value("mouse", "sensitivity", mouse_sensitivity))
 		sniper_sensitivity = float(c.get_value("mouse", "sniper_sensitivity", sniper_sensitivity))
@@ -908,6 +970,7 @@ func load_settings() -> void:
 		difficulty = int(c.get_value("battle", "difficulty", difficulty))
 		crosshair_normal = _section_dict(c, "crosshair_normal")
 		crosshair_sniper = _section_dict(c, "crosshair_sniper")
+		account_token = str(c.get_value("account", "token", ""))
 	crosshair_normal = CROSSHAIR.normalize(crosshair_normal, false)
 	crosshair_sniper = CROSSHAIR.normalize(crosshair_sniper, true)
 	if not owns_tank(selected_tank):
@@ -926,6 +989,8 @@ func save_settings() -> void:
 	c.set_value("audio", "engine", engine_volume)
 	c.set_value("battle", "team_size", team_size)
 	c.set_value("battle", "difficulty", difficulty)
+	if account_token != "":
+		c.set_value("account", "token", account_token)
 	for key in crosshair_normal:
 		c.set_value("crosshair_normal", key, crosshair_normal[key])
 	for key in crosshair_sniper:
