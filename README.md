@@ -3,6 +3,11 @@
 Harmadik személyű harckocsicsata két Blenderben készült modellel (**Tiger I** és **T-34-85**), egy pályán,
 botok ellen és barátokkal, böngészőből.
 
+Tervek:
+- [docs/TERV.md](docs/TERV.md): a játék terve és a World of Tanks-ból gyűjtött ötletek.
+- [docs/PROGRESSZIO_TERV.md](docs/PROGRESSZIO_TERV.md): a fejlődési rendszer terve (tankágak, modulok,
+  pénz, tapasztalat).
+
 ## Ami kell hozzá
 
 - Windows és **Godot 4.7.2** (a `Godot_v4.7.2-stable_win64.exe` és a `..._console.exe`) a
