@@ -9,7 +9,7 @@ signal status_changed
 
 var WS_PORT := 9080
 var HTTP_PORT := 8060
-const PROTOCOL := 3
+const PROTOCOL := 4
 
 var online := false
 var is_host := false

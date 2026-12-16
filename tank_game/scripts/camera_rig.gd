@@ -15,6 +15,8 @@ var aim_collider: Object = null
 var aim_normal := Vector3.UP
 var aim_dist := 100.0
 var free_look_yaw := 0.0
+var _aim_query := PhysicsRayQueryParameters3D.new()
+var _aim_exclude: Array[RID] = []
 
 const ARC_MIN := 6.5
 const ARC_MAX := 30.0
@@ -28,6 +30,7 @@ func _ready() -> void:
 	cam.far = 2200.0
 	add_child(cam)
 	cam.current = true
+	_aim_query.collision_mask = Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR
 
 
 func attach(t: Tank) -> void:
@@ -130,14 +133,16 @@ func _process(dt: float) -> void:
 
 
 func _update_aim(from: Vector3, f: Vector3) -> void:
-	var excl: Array[RID] = [tank.get_rid()]
+	_aim_exclude.clear()
+	_aim_exclude.append(tank.get_rid())
 	for b: Node in tank.armor_bodies:
 		if is_instance_valid(b):
-			excl.append(b.get_rid())
+			_aim_exclude.append(b.get_rid())
 	var start := from + f * (0.5 if sniper else 3.0)
-	var q := PhysicsRayQueryParameters3D.create(start, from + f * 1500.0,
-		Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR, excl)
-	var res := get_world_3d().direct_space_state.intersect_ray(q)
+	_aim_query.from = start
+	_aim_query.to = from + f * 1500.0
+	_aim_query.exclude = _aim_exclude
+	var res := get_world_3d().direct_space_state.intersect_ray(_aim_query)
 	if res.is_empty():
 		aim_point = from + f * 1500.0
 		aim_collider = null

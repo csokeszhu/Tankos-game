@@ -7,13 +7,16 @@ signal died(tank: Tank, killer: Tank, ammo_rack: bool)
 
 const NET_LOCAL := 0      # simulated on this machine (own tank, or bots on the host)
 const NET_REMOTE := 1     # puppet driven by network states
-const INTERP_DELAY := 0.1
+const NET_BUF_CAP := 24
+const NET_BUF_FIELDS := 9      # server time, position xyz, yaw, speed, yaw rate, turret yaw, gun pitch
 
 var idx := -1
 var owner_peer := 0
 var net_mode := NET_LOCAL
 var shot_seq := 0
-var net_buf: Array = []           # [{t, p, yaw, spd, yr, ty, gp}]
+var net_buf := PackedFloat32Array()
+var net_head := 0
+var net_count := 0
 var puppet_prev_pos := Vector3.ZERO
 var puppet_prev_yaw := 0.0
 var puppet_init := false
@@ -28,6 +31,7 @@ var spec: Dictionary
 var data: Dictionary
 var team := 0
 var display_name := ""
+var marker_label := ""
 var is_player := false
 var battle: Node = null
 var controller: Object = null
@@ -85,6 +89,10 @@ var dust_fx: Array = []
 var engine_player: AudioStreamPlayer3D
 var track_player: AudioStreamPlayer3D
 var fire_fx: Node3D = null
+var has_visuals := true
+var fog_hidden := false
+var _presentation_active := true
+var _los_query := PhysicsRayQueryParameters3D.new()
 
 # --- suspension spring (visual)
 var sp_pitch := 0.0
@@ -98,10 +106,13 @@ var wheel_angle := {"L": 0.0, "R": 0.0}
 var dist_acc := {"L": 0.0, "R": 0.0}
 
 
-func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node) -> void:
+func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node, visuals := true) -> void:
 	spec = Game.spec(p_spec_id)
+	has_visuals = visuals
+	_presentation_active = visuals
 	team = p_team
 	display_name = p_name
+	marker_label = "%s  %s" % [spec.name, display_name]
 	battle = p_battle
 	max_hp = spec.hp
 	hp = max_hp
@@ -110,10 +121,63 @@ func setup(p_spec_id: String, p_team: int, p_name: String, p_battle: Node) -> vo
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
 	collision_layer = LAYER_TANKBODY
 	collision_mask = LAYER_OBSTACLE | LAYER_TANKBODY
-	_build_visual()
+	_los_query.collision_mask = LAYER_TERRAIN | LAYER_OBSTACLE | LAYER_FOLIAGE
+	muzzle_local = vec(data.muzzle) - vec(data.gun_pivot)
+	if has_visuals:
+		_build_visual()
+	else:
+		_build_sim_pivots()
 	_build_collision()
-	_build_fx()
-	_build_audio()
+	if has_visuals:
+		_build_fx()
+		_build_audio()
+
+
+## Minimal, render-free transform hierarchy for the dedicated server. Aiming, gun direction
+## and muzzle position are derived from the same pivots as the visual hierarchy, but without
+## meshes, materials, wheels, particles or audio nodes.
+func _build_sim_pivots() -> void:
+	# Empty transform parent used only for terrain-following pose; it holds no drawable nodes,
+	# but keeps the hull/turret hit boxes aligned exactly like the visual tank.
+	visual = Node3D.new()
+	visual.name = "VisualPose"
+	add_child(visual)
+	model_root = Node3D.new()
+	model_root.name = "ModelRoot"
+	visual.add_child(model_root)
+	model_root.rotation.y = PI / 2.0
+	model = Node3D.new()
+	model.name = "Model"
+	model_root.add_child(model)
+	hull_node = Node3D.new()
+	hull_node.name = "Hull"
+	model.add_child(hull_node)
+	turret = Node3D.new()
+	turret.name = "Turret"
+	turret.position = vec(data.turret_pivot)
+	model.add_child(turret)
+	mantlet = Node3D.new()
+	mantlet.name = "Mantlet"
+	mantlet.position = vec(data.gun_pivot) - vec(data.turret_pivot)
+	turret.add_child(mantlet)
+	barrel = Node3D.new()
+	barrel.name = "Barrel"
+	mantlet.add_child(barrel)
+	# Dimensions used by movement/armour calculations (the visual builder computes the same).
+	var zl := 0.0
+	var zr := 0.0
+	var cl := 0
+	var cr := 0
+	for w in data.wheels:
+		if w.side == "L":
+			zl += w.center[2]; cl += 1
+		else:
+			zr += w.center[2]; cr += 1
+	track_sep = abs(zr / max(cr, 1) - zl / max(cl, 1)) * 0.5
+	var hmin := vec(data.hull_min)
+	var hmax := vec(data.hull_max)
+	hull_len = hmax.x - hmin.x
+	hull_width = abs(hmax.z - hmin.z)
 
 
 # =========================================================================== construction
@@ -135,6 +199,7 @@ func _build_visual() -> void:
 	var lite_path: String = str(spec.model).replace(".glb", "_lite.glb")
 	if ResourceLoader.exists(lite_path):
 		lite_model = (load(lite_path) as PackedScene).instantiate()
+	_drop_module_variants()
 	hull_node = model.find_child("Hull", true, false)
 	turret = model.find_child("Turret", true, false)
 	mantlet = model.find_child("Mantlet", true, false)
@@ -174,9 +239,24 @@ func _build_visual() -> void:
 		lite_model = null
 
 
+## Tech-tree models carry every module variant (Turret_2, Mantlet_2, Barrel_2, Barrel_3). Until the module
+## system chooses between them the tank shows the first turret and gun.
+func _drop_module_variants() -> void:
+	var drop: Array[Node] = []
+	for n in model.find_children("*", "", true, false):
+		var nm := String(n.name)
+		if nm.begins_with("Turret_") or nm.begins_with("Mantlet_") or nm.begins_with("Barrel_"):
+			drop.append(n)
+	for n in drop:
+		if is_instance_valid(n):
+			n.get_parent().remove_child(n)
+			n.free()
+
+
 const FRACS := 24
 const SPIN_STEPS := 120
 static var _buf_cache := {}
+static var _armor_shapes := {}
 
 
 static func _xf_to_buf(arr: PackedFloat32Array, i: int, t: Transform3D) -> void:
@@ -263,16 +343,54 @@ func _build_wheel_batches() -> void:
 		var mms := _lod_multimesh(g.mesh, _lite_mesh(g.node), g.xf.size(), bufs[0], "Wheels_" + key)
 		wheels.append({"mms": mms, "bufs": bufs, "radius": g.radius, "side": g.side, "last": 0})
 
+const ARMOR_NODE_NAMES := {"hull": "Hull", "turret": "Turret", "mantlet": "Mantlet"}
+
+
+## Shared convex hit shapes: built once per tank type from the imported model, then reused
+## by every tank of that type and by the render-free dedicated server.
+static func _load_armor_shapes(spec_id: String) -> void:
+	if _armor_shapes.has(spec_id):
+		return
+	var packed: PackedScene = load(Game.spec(spec_id).model)
+	var root := packed.instantiate()
+	var shapes := {}
+	for part in ARMOR_NODE_NAMES:
+		var n := root.find_child(ARMOR_NODE_NAMES[part], true, false) as MeshInstance3D
+		if n != null and n.mesh != null:
+			shapes[part] = n.mesh.create_convex_shape(true, true)
+	_armor_shapes[spec_id] = shapes
+	root.free()
+
+
+func _armor_shape(part: String, src: MeshInstance3D) -> Shape3D:
+	var shapes: Dictionary = _armor_shapes.get(spec.id, {})
+	if shapes.has(part):
+		return shapes[part]
+	if src == null:
+		_load_armor_shapes(spec.id)
+		shapes = _armor_shapes.get(spec.id, {})
+		return shapes.get(part)
+	var shape := src.mesh.create_convex_shape(true, true)
+	shapes[part] = shape
+	_armor_shapes[spec.id] = shapes
+	return shape
+
+
 func _armor_body(mesh_node: Node3D, part: String) -> void:
-	var mi := mesh_node as MeshInstance3D
-	if mi == null or mi.mesh == null:
+	var src: MeshInstance3D = null
+	if has_visuals:
+		src = mesh_node as MeshInstance3D
+		if src == null or src.mesh == null:
+			return
+	var shape := _armor_shape(part, src)
+	if shape == null:
 		return
 	var body := AnimatableBody3D.new()
 	body.sync_to_physics = false
 	body.collision_layer = LAYER_ARMOR
 	body.collision_mask = 0
 	var cs := CollisionShape3D.new()
-	cs.shape = mi.mesh.create_convex_shape(true, true)
+	cs.shape = shape
 	body.add_child(cs)
 	body.set_meta("tank", self)
 	body.set_meta("part", part)
@@ -333,13 +451,39 @@ func start_audio() -> void:
 	track_player.play()
 
 
+## Called for enemy tanks when the fog-of-war state changes. A hidden tank keeps its
+## network/simulation state and audible engine sound, but skips every visual update.
+func set_hidden_in_fog(hidden: bool) -> void:
+	if not has_visuals or visual == null or fog_hidden == hidden:
+		return
+	fog_hidden = hidden
+	_presentation_active = not hidden
+	anim_lod_timer = 0.0
+	if hidden:
+		for e: GPUParticles3D in exhaust_fx:
+			e.emitting = false
+		for d: GPUParticles3D in dust_fx:
+			d.emitting = false
+		visual.visible = false
+	else:
+		visual.visible = true
+		# The tank was not drawn while hidden, so snap to the current pose instead of
+		# interpolating from a stale one. The turret/gun angles are already up to date.
+		_update_visual_pose(0.0, -global_transform.basis.z, true)
+		_animate_tracks(0.0, 0.0, 0.0)
+
+
 # =========================================================================== per frame
 ## dedicated server / headless: no visual-only animation, particles or sound
 static var HEADLESS := DisplayServer.get_name() == "headless"
+static var PROFILE := false
 static var prof_us := 0
 
 
 func _physics_process(dt: float) -> void:
+	if not PROFILE:
+		_physics_step(dt)
+		return
 	var t0 := Time.get_ticks_usec()
 	_physics_step(dt)
 	prof_us += Time.get_ticks_usec() - t0
@@ -423,10 +567,12 @@ func _drive(dt: float) -> void:
 
 
 func _animate_tracks(dist_r: float, dist_l: float, dt: float) -> void:
-	if HEADLESS:
+	if HEADLESS or not has_visuals:
 		return
 	dist_acc["L"] += dist_l
 	dist_acc["R"] += dist_r
+	if not _presentation_active:
+		return
 	# animation LOD: far, invisible tanks update less often
 	anim_lod_timer -= dt
 	if anim_lod_timer > 0.0:
@@ -461,7 +607,34 @@ func _animate_tracks(dist_r: float, dist_l: float, dt: float) -> void:
 						mm.buffer = w.bufs[si]
 
 
-func _update_visual_pose(dt: float, fwd: Vector3) -> void:
+func _update_visual_pose(dt: float, fwd: Vector3, snap := false) -> void:
+	if visual == null:
+		return
+	var accel := _update_body_pose(dt, fwd, snap)
+	if not has_visuals:
+		return
+	if not _presentation_active:
+		_update_audio_players()
+		return
+	if HEADLESS:
+		return
+	# exhaust & dust intensity
+	var load := clampf(absf(in_throttle) * 0.7 + absf(accel) * 0.15, 0.15, 1.0) if alive else 0.0
+	var camv := get_viewport().get_camera_3d()
+	var near_cam := camv == null or camv.global_position.distance_to(global_position) < 130.0
+	for e: GPUParticles3D in exhaust_fx:
+		e.amount_ratio = load
+		e.emitting = alive and near_cam
+	var dust := clampf((absf(speed) - 1.5) / 8.0, 0.0, 1.0)
+	for d: GPUParticles3D in dust_fx:
+		d.amount_ratio = max(dust, 0.001)
+		d.emitting = dust > 0.02 and near_cam
+	_update_audio_players()
+
+
+## Terrain following, suspension and hull pose. This feeds the collision bodies as well as
+## the rendered meshes, so it must run even when a tank is hidden by fog or has no visuals.
+func _update_body_pose(dt: float, fwd: Vector3, snap := false) -> float:
 	var tr: Node = battle.terrain
 	var p := global_position
 	var right := global_transform.basis.x
@@ -477,32 +650,33 @@ func _update_visual_pose(dt: float, fwd: Vector3) -> void:
 	r = f.cross(up).normalized()
 	var world := Basis(r, up, -f)
 	var local := global_transform.basis.inverse() * world
-	ground_basis = ground_basis.slerp(local.orthonormalized(), clampf(dt * 10.0, 0.0, 1.0))
+	ground_basis = local.orthonormalized() if snap else ground_basis.slerp(local.orthonormalized(), clampf(dt * 10.0, 0.0, 1.0))
 	# suspension springs driven by acceleration and turning
-	var accel := (speed - prev_speed) / maxf(dt, 0.0001)
+	var accel := 0.0 if snap else (speed - prev_speed) / maxf(dt, 0.0001)
 	prev_speed = speed
 	var tgt_pitch := clampf(accel * 0.012, -0.05, 0.05)
 	var tgt_roll := clampf(-yaw_rate * absf(speed) * 0.006, -0.04, 0.04)
-	sp_pitch_v += ((tgt_pitch - sp_pitch) * 60.0 - sp_pitch_v * 7.0) * dt
-	sp_pitch += sp_pitch_v * dt
-	sp_roll_v += ((tgt_roll - sp_roll) * 50.0 - sp_roll_v * 6.0) * dt
-	sp_roll += sp_roll_v * dt
+	if snap:
+		sp_pitch = tgt_pitch
+		sp_pitch_v = 0.0
+		sp_roll = tgt_roll
+		sp_roll_v = 0.0
+	else:
+		sp_pitch_v += ((tgt_pitch - sp_pitch) * 60.0 - sp_pitch_v * 7.0) * dt
+		sp_pitch += sp_pitch_v * dt
+		sp_roll_v += ((tgt_roll - sp_roll) * 50.0 - sp_roll_v * 6.0) * dt
+		sp_roll += sp_roll_v * dt
 	var avg := (hf + hb + hr + hl) * 0.25
 	visual.basis = ground_basis * Basis.from_euler(Vector3(sp_pitch, 0.0, sp_roll))
-	visual.position.y = lerpf(visual.position.y, avg - p.y, clampf(dt * 10.0, 0.0, 1.0))
-	if HEADLESS:
+	visual.position.y = (avg - p.y) if snap else lerpf(visual.position.y, avg - p.y, clampf(dt * 10.0, 0.0, 1.0))
+	return accel
+
+
+func _update_audio_players() -> void:
+	if HEADLESS or engine_player == null or track_player == null:
 		return
-	# exhaust & dust intensity
-	var load := clampf(absf(in_throttle) * 0.7 + absf(accel) * 0.15, 0.15, 1.0) if alive else 0.0
-	var camv := get_viewport().get_camera_3d()
-	var near_cam := camv == null or camv.global_position.distance_to(global_position) < 130.0
-	for e: GPUParticles3D in exhaust_fx:
-		e.amount_ratio = load
-		e.emitting = alive and near_cam
-	var dust := clampf((absf(speed) - 1.5) / 8.0, 0.0, 1.0)
-	for d: GPUParticles3D in dust_fx:
-		d.amount_ratio = max(dust, 0.001)
-		d.emitting = dust > 0.02 and near_cam
+	if not engine_player.is_inside_tree():
+		return
 	# distant tanks: no engine/track audio (saves a lot of mixing work in the browser)
 	var cam3 := get_viewport().get_camera_3d()
 	var audible := alive and engine_player.is_inside_tree() and (cam3 == null or cam3.global_position.distance_to(global_position) < 170.0)
@@ -590,6 +764,8 @@ func fire() -> void:
 
 ## Purely visual/audio side of a shot (also used for remote tanks from network events).
 func shot_fx(origin: Vector3, dir: Vector3) -> void:
+	if not has_visuals:
+		return
 	var mt := muzzle_transform()
 	mt.origin = origin
 	# recoil animation
@@ -607,8 +783,9 @@ func shot_fx(origin: Vector3, dir: Vector3) -> void:
 
 func can_see_point(p: Vector3) -> bool:
 	var from := global_position + Vector3.UP * 2.6
-	var q := PhysicsRayQueryParameters3D.create(from, p, LAYER_TERRAIN | LAYER_OBSTACLE | LAYER_FOLIAGE)
-	var res := get_world_3d().direct_space_state.intersect_ray(q)
+	_los_query.from = from
+	_los_query.to = p
+	var res := get_world_3d().direct_space_state.intersect_ray(_los_query)
 	return res.is_empty()
 
 
@@ -665,20 +842,26 @@ func die(killer: Tank, ammo_rack: bool) -> void:
 	speed = 0.0
 	yaw_rate = 0.0
 	visible_to_player = true
-	visual.visible = true
-	engine_player.stop()
-	track_player.stop()
-	for e: GPUParticles3D in exhaust_fx:
-		e.emitting = false
-	for d: GPUParticles3D in dust_fx:
-		d.emitting = false
+	if has_visuals and visual != null:
+		set_hidden_in_fog(false)
+		visual.visible = true
+	if engine_player != null:
+		engine_player.stop()
+	if track_player != null:
+		track_player.stop()
+	if has_visuals:
+		for e: GPUParticles3D in exhaust_fx:
+			e.emitting = false
+		for d: GPUParticles3D in dust_fx:
+			d.emitting = false
 	var center := global_position + Vector3.UP * 1.6
-	FX.explosion(battle, center, 1.0 if not ammo_rack else 1.8)
-	Sounds.play3d(battle, "explosion", center, 4.0, randf_range(0.9, 1.05), 900.0)
-	_darken(model)
-	fire_fx = FX.wreck_fire(battle, self)
-	if ammo_rack:
-		_pop_turret()
+	if has_visuals:
+		FX.explosion(battle, center, 1.0 if not ammo_rack else 1.8)
+		Sounds.play3d(battle, "explosion", center, 4.0, randf_range(0.9, 1.05), 900.0)
+		_darken(model)
+		fire_fx = FX.wreck_fire(battle, self)
+		if ammo_rack:
+			_pop_turret()
 	died.emit(self, killer, ammo_rack)
 
 
@@ -729,39 +912,78 @@ func _pop_turret() -> void:
 			b.collision_layer = 0
 
 # =========================================================================== network puppet
-func push_state(p: Vector3, yaw: float, spd: float, yr: float, ty: float, gp: float) -> void:
-	var now := Time.get_ticks_msec() / 1000.0
-	net_buf.append({"t": now, "p": p, "yaw": yaw, "spd": spd, "yr": yr, "ty": ty, "gp": gp})
-	while net_buf.size() > 16:
-		net_buf.pop_front()
+## Store a snapshot sample in the fixed ring buffer. Samples are stamped with the server's
+## simulation time, so playback speed does not depend on packet arrival jitter.
+func push_state(server_t: float, p: Vector3, yaw: float, spd: float, yr: float, ty: float, gp: float) -> void:
+	if net_buf.is_empty():
+		net_buf.resize(NET_BUF_CAP * NET_BUF_FIELDS)
+	if net_count > 0:
+		var newest := (net_head + net_count - 1) % NET_BUF_CAP
+		if server_t <= net_buf[newest * NET_BUF_FIELDS]:
+			return
+	var slot: int
+	if net_count < NET_BUF_CAP:
+		slot = (net_head + net_count) % NET_BUF_CAP
+		net_count += 1
+	else:
+		slot = net_head
+		net_head = (net_head + 1) % NET_BUF_CAP
+	var o := slot * NET_BUF_FIELDS
+	net_buf[o] = server_t
+	net_buf[o + 1] = p.x
+	net_buf[o + 2] = p.y
+	net_buf[o + 3] = p.z
+	net_buf[o + 4] = yaw
+	net_buf[o + 5] = spd
+	net_buf[o + 6] = yr
+	net_buf[o + 7] = ty
+	net_buf[o + 8] = gp
 
 
 func _puppet(dt: float) -> void:
-	if net_buf.is_empty() or battle == null:
+	if net_count == 0 or battle == null:
 		return
-	var rt := Time.get_ticks_msec() / 1000.0 - INTERP_DELAY
-	var a: Dictionary = net_buf[0]
-	var b: Dictionary = net_buf[0]
-	var last: Dictionary = net_buf[net_buf.size() - 1]
-	if rt >= last.t:
-		a = last
-		b = last
+	var rt: float = battle.net_playback_time()
+	var buf := net_buf
+	var f := NET_BUF_FIELDS
+	var oldest := net_head
+	var newest := (net_head + net_count - 1) % NET_BUF_CAP
+	var t_old := buf[oldest * f]
+	var t_new := buf[newest * f]
+	var ai := oldest
+	var bi := oldest
+	var extrapolate := false
+	if rt <= t_old:
+		bi = oldest
+	elif rt >= t_new:
+		ai = newest
+		bi = newest
+		extrapolate = rt > t_new
 	else:
-		for i in range(net_buf.size() - 1):
-			if net_buf[i].t <= rt and net_buf[i + 1].t >= rt:
-				a = net_buf[i]
-				b = net_buf[i + 1]
+		for i in range(net_count - 1):
+			var i0 := (net_head + i) % NET_BUF_CAP
+			var i1 := (i0 + 1) % NET_BUF_CAP
+			if buf[i0 * f] <= rt and buf[i1 * f] >= rt:
+				ai = i0
+				bi = i1
 				break
+	var ao := ai * f
+	var bo := bi * f
+	var at := buf[ao]
+	var bt := buf[bo]
 	var k := 0.0
-	if b.t > a.t:
-		k = clampf((rt - a.t) / (b.t - a.t), 0.0, 1.0)
-	var p: Vector3 = a.p.lerp(b.p, k)
-	var yaw := lerp_angle(a.yaw, b.yaw, k)
-	var spd := lerpf(a.spd, b.spd, k)
-	if rt > last.t and alive:
+	if bt > at:
+		k = clampf((rt - at) / (bt - at), 0.0, 1.0)
+	var p := Vector3(buf[ao + 1], buf[ao + 2], buf[ao + 3]).lerp(Vector3(buf[bo + 1], buf[bo + 2], buf[bo + 3]), k)
+	var yaw := lerp_angle(buf[ao + 4], buf[bo + 4], k)
+	var spd := lerpf(buf[ao + 5], buf[bo + 5], k)
+	var yr_now := lerpf(buf[ao + 6], buf[bo + 6], k)
+	var tyaw := lerp_angle(buf[ao + 7], buf[bo + 7], k)
+	var pitch := lerpf(buf[ao + 8], buf[bo + 8], k)
+	if extrapolate and alive:
 		# short extrapolation when packets are late
-		var ext := minf(rt - last.t, 0.25)
-		yaw += float(last.yr) * ext
+		var ext := minf(rt - t_new, 0.25)
+		yaw += yr_now * ext
 		p += Vector3(-sin(yaw), 0, -cos(yaw)) * spd * ext
 	if not puppet_init:
 		puppet_init = true
@@ -770,10 +992,10 @@ func _puppet(dt: float) -> void:
 	global_position = p
 	rotation.y = yaw
 	speed = spd
-	yaw_rate = lerpf(a.yr, b.yr, k)
+	yaw_rate = yr_now
 	if alive:
-		turret_yaw = lerp_angle(a.ty, b.ty, k)
-		gun_pitch = lerpf(a.gp, b.gp, k)
+		turret_yaw = tyaw
+		gun_pitch = pitch
 		turret.basis = Basis(Vector3.UP, turret_yaw)
 		mantlet.basis = Basis(Vector3(0, 0, 1), gun_pitch)
 	var fwd := -global_transform.basis.z

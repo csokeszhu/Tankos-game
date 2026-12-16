@@ -6,19 +6,49 @@
 (function () {
   var orig = HTMLCanvasElement.prototype.getContext;
   var logged = false;
+  function overlay(text) {
+    try {
+      var d = document.getElementById('acel-gl-warning');
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'acel-gl-warning';
+        d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:12px 18px;'
+          + 'background:#3a1712;color:#ffd9bb;font:600 15px/1.45 system-ui,sans-serif;text-align:center;'
+          + 'pointer-events:none;box-shadow:0 2px 12px #0008';
+        document.body.appendChild(d);
+      }
+      d.textContent = text;
+    } catch (e) { }
+  }
   HTMLCanvasElement.prototype.getContext = function (type, attrs) {
     var gl3 = type === 'webgl2' || type === 'webgl';
     if (gl3) attrs = Object.assign({}, attrs || {}, { powerPreference: 'high-performance' });
     var c = orig.call(this, type, attrs);
     if (!c || !gl3 || c.__acelPatched) return c;
     c.__acelPatched = true;
+    this.addEventListener('webglcontextlost', function (e) {
+      e.preventDefault();
+      overlay('A WebGL grafikus környezet elveszett. Töltsd újra az oldalt (F5).');
+    });
+    this.addEventListener('webglcontextrestored', function () {
+      // The safest recovery is a clean engine restart; the browser keeps the asset cache.
+      location.reload();
+    });
     if (!logged) {
       logged = true;
       try {
         var e = c.getExtension('WEBGL_debug_renderer_info');
-        console.log('GPU: ' + (e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : c.getParameter(c.RENDERER)));
+        var gpu = e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : c.getParameter(c.RENDERER);
+        console.log('GPU: ' + gpu);
+        if (/swiftshader|llvmpipe|software/i.test(String(gpu))) {
+          window.__acelSoftwareGPU = true;
+          overlay('Szoftveres WebGL fut: kapcsold be a böngésző hardveres gyorsítását a megfelelő FPS-hez.');
+        }
       } catch (x) { }
     }
+    // A/B switch for measurements: keep the high-performance context request, but let the
+    // original per-frame WebGL calls through so a trace can show their real cost.
+    if (location.search.indexOf('nowebglfix') >= 0) return c;
     // --- framebuffer status cache: a framebuffer's status only changes when attachments change
     var bound = { 36160: null, 36008: null, 36009: null }; // FRAMEBUFFER, READ_, DRAW_
     var status = new Map();

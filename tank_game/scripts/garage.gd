@@ -15,6 +15,7 @@ var tank_buttons := {}
 
 
 func _ready() -> void:
+	add_to_group("fx_host")
 	_build_scene()
 	_build_ui()
 	_show_tank(Game.selected_tank)
@@ -209,7 +210,11 @@ func _build_ui() -> void:
 	var title := _label("ACÉLVIHAR", 46, GOLD)
 	title.position = Vector2(34, 18)
 	root.add_child(title)
-	var sub := _label("Kurszki sztyepp, 1943 - harckocsicsata botok ellen", 16, Color(0.8, 0.8, 0.8))
+	var version := str(ProjectSettings.get_setting("application/config/version", ""))
+	var subtitle := "Kurszki sztyepp, 1943 - harckocsicsata botok ellen"
+	if version != "":
+		subtitle += "   •   v" + version
+	var sub := _label(subtitle, 16, Color(0.8, 0.8, 0.8))
 	sub.position = Vector2(38, 80)
 	root.add_child(sub)
 	# BATTLE button

@@ -149,6 +149,30 @@ func _ready() -> void:
 			auto_delay = float(a.substr(13))
 		elif a == "--battle":
 			auto_battle = true
+	for a in dbg_args:
+		if a == "--perf" or a.begins_with("--perf="):
+			Tank.PROFILE = true
+			break
+	for a in dbg_args:
+		if a.begins_with("--seed="):
+			seed(int(a.substr(7)))
+			break
+	# Browser benchmark convenience: ?battle starts a single-player battle directly (with bot=1
+	# the local tank is bot-driven too, so an unattended 7v7 benchmark can run).
+	if not auto_battle:
+		for a in dbg_args:
+			if a == "--battle" or a == "--battle=1":
+				auto_battle = true
+				break
+
+
+func dbg_has(name: String) -> bool:
+	var plain := "--" + name
+	var with_value := plain + "="
+	for a in dbg_args:
+		if a == plain or a.begins_with(with_value):
+			return true
+	return false
 
 
 func _process(dt: float) -> void:
@@ -253,7 +277,29 @@ func _drop_warmup() -> void:
 
 
 func spec(id: String) -> Dictionary:
-	return TANKS[id]
+	if TANKS.has(id):
+		return TANKS[id]
+	return _dev_spec(id)
+
+
+## Development only: the tech-tree tanks (docs/FEJLESZTESI_FA_TERV.md) have models but no stats yet.
+## `-- --battle --tank=pz3` drives one with the Tiger's numbers; the garage and lobby do not offer them.
+static var _dev_specs := {}
+
+
+func _dev_spec(id: String) -> Dictionary:
+	if _dev_specs.has(id):
+		return _dev_specs[id]
+	var data := "res://assets/tanks/%s/%s.json" % [id, id]
+	if not FileAccess.file_exists(data):
+		return TANKS.tiger
+	var s: Dictionary = TANKS.tiger.duplicate(true)
+	s.id = id
+	s.name = id.to_upper()
+	s.model = "res://assets/tanks/%s/%s.glb" % [id, id]
+	s.data = data
+	_dev_specs[id] = s
+	return s
 
 
 # ---------------------------------------------------------------- remembered settings (browser: IndexedDB)

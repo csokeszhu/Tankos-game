@@ -50,12 +50,26 @@ var snap_timer := 0.0
 var state_timer := 0.0
 var cosmetic := {}                 # shell key -> Shell (client side visual shells)
 var started := false
+var visual_world := true           # false on the render-free dedicated server
+var snap_seq := 0
+var _last_snapshot_seq := -1
+var _net_play_time := 0.0
+var _net_play_ready := false
+var _net_interp_delay := 0.1
+var _last_snap_arrival := 0.0
+var _snap_jitter := 0.0
 
 
 func _ready() -> void:
+	add_to_group("fx_host")
+	if Game.dbg_has("perf"):
+		var probe := PerfProbe.new()
+		probe.name = "PerfProbe"
+		add_child(probe)
 	autotest = OS.get_cmdline_user_args().has("--autotest")
 	mp = Net.online
 	server = not mp or Net.is_host
+	visual_world = not Net.dedicated
 	# loading screen first, so the browser shows something while the map is generated
 	var layer := CanvasLayer.new()
 	layer.layer = 10
@@ -98,10 +112,12 @@ func _prewarm() -> void:
 	for i in 10:
 		await get_tree().process_frame
 	tmp.queue_free()
+	FX.cancel_active(self)
 
 
 func _build() -> void:
-	_build_environment()
+	if visual_world:
+		_build_environment()
 	terrain = Game.take_warm_terrain()
 	if terrain:
 		add_child(terrain)
@@ -111,7 +127,7 @@ func _build() -> void:
 		terrain.name = "Terrain"
 		terrain.set_script(load("res://scripts/terrain.gd"))
 		add_child(terrain)
-		terrain.generate()
+		terrain.generate(not visual_world)
 	_spawn_teams()
 	if player == null:
 		# dedicated server: simulation only - no camera, HUD, input or sound
@@ -135,7 +151,7 @@ func _build() -> void:
 	hud.battle = self
 	for t: Tank in tanks:
 		t.start_audio()
-	if not autotest:
+	if not autotest and not Game.bot_player:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if mp and server:
 		for s in Net.battle_config.slots:
@@ -162,7 +178,8 @@ func _build() -> void:
 			var what := a.substr(7)
 			if what == "tanks":
 				for tk: Tank in tanks:
-					tk.visual.hide()
+					if tk.has_visuals and tk.visual != null:
+						tk.visual.hide()
 			elif what == "terrain":
 				terrain.get_node("TerrainMesh").hide()
 			else:
@@ -283,7 +300,7 @@ func _spawn_teams() -> void:
 		t.idx = tanks.size()
 		t.owner_peer = int(s.peer)
 		add_child(t)
-		t.setup(str(s.tank), team, str(s.name), self)
+		t.setup(str(s.tank), team, str(s.name), self, visual_world)
 		t.global_position = pos
 		t.rotation.y = -PI / 2.0 if team == 0 else PI / 2.0
 		t.died.connect(_on_tank_died)
@@ -314,6 +331,8 @@ func _process(dt: float) -> void:
 		_server_perf(dt)
 	hit_flash = maxf(0.0, hit_flash - dt * 1.5)
 	if mp and not server:
+		if _net_play_ready and countdown <= 0.0 and not finished:
+			_net_play_time += dt
 		_client_tick(dt)
 		return
 	if finished:
@@ -461,7 +480,7 @@ func _apply_visibility() -> void:
 				e.last_seen_pos = e.global_position
 				e.last_seen_time = time
 			e.visible_to_player = vis
-			e.visual.visible = vis
+			e.set_hidden_in_fog(not vis)
 	var now_spotted := is_spotted(player, 1 - my_team) and player.alive
 	if now_spotted and not player_was_spotted and countdown <= 0.0:
 		hud.sixth_sense()
@@ -481,7 +500,8 @@ func alive_count(team: int) -> int:
 func _update_capture(dt: float) -> void:
 	if countdown > 0.0 or not waiting_peers.is_empty():
 		return
-	var before := capture.duplicate()
+	var before0: float = capture[0]
+	var before1: float = capture[1]
 	for team in 2:
 		var b: Vector3 = terrain.BASES[team]
 		var inside := 0
@@ -494,16 +514,20 @@ func _update_capture(dt: float) -> void:
 			capture[team] = minf(100.0, capture[team] + CAPTURE_RATE * mini(inside, 3) * dt)
 		else:
 			capture[team] = maxf(0.0, capture[team] - 25.0 * dt)
-	_capture_messages(before)
+	_capture_messages(before0, before1)
 
 
-func _capture_messages(before: Array) -> void:
-	for team in 2:
-		if before[team] == 0.0 and capture[team] > 0.0:
-			if team == my_team:
-				add_message("A BÁZISUNKAT FOGLALJÁK!", Color(1, 0.35, 0.3), 3.0)
-			else:
-				add_message("Foglaljuk az ellenséges bázist!", Color(0.5, 1, 0.5), 3.0)
+func _capture_messages(before0: float, before1: float) -> void:
+	if before0 == 0.0 and capture[0] > 0.0:
+		if 0 == my_team:
+			add_message("A BÁZISUNKAT FOGLALJÁK!", Color(1, 0.35, 0.3), 3.0)
+		else:
+			add_message("Foglaljuk az ellenséges bázist!", Color(0.5, 1, 0.5), 3.0)
+	if before1 == 0.0 and capture[1] > 0.0:
+		if 1 == my_team:
+			add_message("A BÁZISUNKAT FOGLALJÁK!", Color(1, 0.35, 0.3), 3.0)
+		else:
+			add_message("Foglaljuk az ellenséges bázist!", Color(0.5, 1, 0.5), 3.0)
 
 
 func _check_end() -> void:
@@ -677,8 +701,35 @@ func _on_tank_died(t: Tank, killer: Tank, ammo_rack: bool) -> void:
 
 
 # ============================================================================ network: host side
+## Time on the server's simulation timeline that the client should render. Playback runs on
+## its own clock and is nudged toward "newest snapshot - jitter margin" instead of using packet
+## arrival times, so network jitter cannot change the visible playback speed.
+func net_playback_time() -> float:
+	if mp and not server:
+		return _net_play_time
+	return time - 0.1
+
+
+func _observe_snapshot(server_t: float) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if _last_snap_arrival > 0.0:
+		var interval := now - _last_snap_arrival
+		_snap_jitter = lerpf(_snap_jitter, absf(interval - SNAP_RATE), 0.12)
+	_last_snap_arrival = now
+	_net_interp_delay = clampf(0.09 + _snap_jitter * 1.6, 0.1, 0.2)
+	var desired := server_t - _net_interp_delay
+	if not _net_play_ready or absf(desired - _net_play_time) > 0.25:
+		# First packet or returning from a hidden/paused tab: never fast-forward through
+		# stale snapshots, snap the timeline once instead.
+		_net_play_time = desired
+		_net_play_ready = true
+	else:
+		_net_play_time += clampf((desired - _net_play_time) * 0.08, -0.012, 0.012)
+
+
 func _send_snapshot() -> void:
-	var arr := PackedFloat32Array([time, countdown if waiting_peers.is_empty() else COUNTDOWN + 0.99, capture[0], capture[1]])
+	snap_seq += 1
+	var arr := PackedFloat32Array([time, countdown if waiting_peers.is_empty() else COUNTDOWN + 0.99, capture[0], capture[1], snap_seq])
 	for t: Tank in tanks:
 		var p := t.global_position
 		var flags := 0
@@ -705,7 +756,7 @@ func net_remote_state(peer: int, a: PackedFloat32Array) -> void:
 	var t: Tank = peer_tank[peer]
 	if t.net_mode != Tank.NET_REMOTE or not t.alive:
 		return
-	t.push_state(Vector3(a[0], a[1], a[2]), a[3], a[4], a[5], a[6], a[7])
+	t.push_state(time, Vector3(a[0], a[1], a[2]), a[3], a[4], a[5], a[6], a[7])
 	t.aim_point = Vector3(a[8], a[9], a[10])
 
 
@@ -737,6 +788,7 @@ func net_peer_left(peer: int) -> void:
 		t.frozen = not started
 		t.controller = load("res://scripts/ai_controller.gd").new(t, self, 1)
 		t.display_name += " (bot)"
+		t.marker_label = "%s  %s" % [t.spec.name, t.display_name]
 	add_message("%s elhagyta a csatát - egy bot veszi át." % t.display_name, Color(0.9, 0.9, 0.6), 3.0)
 
 
@@ -745,20 +797,26 @@ func net_snapshot(a: PackedFloat32Array) -> void:
 	if not ready_done or finished:
 		return
 	var n := tanks.size()
-	if a.size() < 4 + n * SNAP_FIELDS:
+	if a.size() < 5 + n * SNAP_FIELDS:
 		return
+	var seq := int(a[4])
+	if seq <= _last_snapshot_seq:
+		return
+	_last_snapshot_seq = seq
 	time = a[0]
+	_observe_snapshot(time)
 	var cd := a[1]
-	var before := capture.duplicate()
+	var before0: float = capture[0]
+	var before1: float = capture[1]
 	capture[0] = a[2]
 	capture[1] = a[3]
 	if countdown > 0.0 and cd <= 0.0:
 		_on_battle_start()
 	countdown = cd
-	_capture_messages(before)
+	_capture_messages(before0, before1)
 	for i in n:
 		var t: Tank = tanks[i]
-		var o := 4 + i * SNAP_FIELDS
+		var o := 5 + i * SNAP_FIELDS
 		var flags := int(a[o + 9])
 		if t.alive:
 			t.hp = a[o + 8]
@@ -766,7 +824,7 @@ func net_snapshot(a: PackedFloat32Array) -> void:
 			if flags & (2 << team):
 				spotted[team][t] = time
 		if t.net_mode == Tank.NET_REMOTE:
-			t.push_state(Vector3(a[o], a[o + 1], a[o + 2]), a[o + 3], a[o + 4], a[o + 5], a[o + 6], a[o + 7])
+			t.push_state(time, Vector3(a[o], a[o + 1], a[o + 2]), a[o + 3], a[o + 4], a[o + 5], a[o + 6], a[o + 7])
 			t.reload_left = a[o + 10]
 			t.track_broken = a[o + 11]
 	_apply_visibility()

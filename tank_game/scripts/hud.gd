@@ -10,6 +10,24 @@ var help_t := 14.0
 var reload_ready_played := true
 var was_captured := false
 var auto_pause_ms := -10000
+var _gun_query := PhysicsRayQueryParameters3D.new()
+var _gun_exclude: Array[RID] = []
+var _top_timer_text := ""
+var _top_timer_sec := -1
+var _top_score_text := ""
+var _top_score_key := -1
+var _hp_text := ""
+var _hp_key := -1
+var _speed_text := ""
+var _speed_key := -1
+var _reload_text := ""
+var _reload_key := -1
+var _dmg_text := ""
+var _dmg_key := -1
+var _pen_text := ""
+var _pen_key := -1
+var _fps_text := ""
+var _fps_key := -1
 
 const GREEN := Color(0.45, 0.95, 0.45)
 const RED := Color(1.0, 0.35, 0.3)
@@ -21,6 +39,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	font = ThemeDB.fallback_font
+	_gun_query.collision_mask = Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR
 	perf_on = OS.get_cmdline_user_args().has("--perf")
 	if OS.has_feature("web"):
 		perf_on = str(JavaScriptBridge.eval("window.location.search")).contains("perf")
@@ -52,16 +71,22 @@ func _process(dt: float) -> void:
 		toggle_pause()
 		auto_pause_ms = Time.get_ticks_msec()
 	was_captured = captured
-	for m: Dictionary in battle.messages:
+	for i in range(battle.messages.size() - 1, -1, -1):
+		var m: Dictionary = battle.messages[i]
 		m.t -= dt
-	battle.messages = battle.messages.filter(func(m): return m.t > 0.0)
-	for k: Dictionary in battle.kill_feed:
+		if m.t <= 0.0:
+			battle.messages.remove_at(i)
+	for i in range(battle.kill_feed.size() - 1, -1, -1):
+		var k: Dictionary = battle.kill_feed[i]
 		k.t -= dt
-	battle.kill_feed = battle.kill_feed.filter(func(k): return k.t > 0.0)
-	for p: Dictionary in battle.dmg_popups:
+		if k.t <= 0.0:
+			battle.kill_feed.remove_at(i)
+	for i in range(battle.dmg_popups.size() - 1, -1, -1):
+		var p: Dictionary = battle.dmg_popups[i]
 		p.t -= dt
 		p.pos += Vector3.UP * dt * 1.5
-	battle.dmg_popups = battle.dmg_popups.filter(func(p): return p.t > 0.0)
+		if p.t <= 0.0:
+			battle.dmg_popups.remove_at(i)
 	var pl: Tank = battle.player
 	if pl and pl.alive:
 		if pl.reload_left <= 0.0 and not reload_ready_played:
@@ -69,7 +94,10 @@ func _process(dt: float) -> void:
 			Sounds.play_ui(battle, "reload_done", -10.0)
 		elif pl.reload_left > 0.0:
 			reload_ready_played = false
-	queue_redraw()
+	# While the pause menu covers the game the last HUD image stays on screen; redrawing it
+	# (and its raycasts/draw strings) every frame would only waste main-thread time.
+	if not (get_tree().paused and pause_panel != null and pause_panel.visible):
+		queue_redraw()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -92,6 +120,9 @@ func _text(pos: Vector2, s: String, size: int, col: Color, align := HORIZONTAL_A
 func _draw() -> void:
 	if battle == null or battle.player == null:
 		return
+	if not perf_on:
+		_draw_all()
+		return
 	var _t0 := Time.get_ticks_usec()
 	_draw_all()
 	hud_us += Time.get_ticks_usec() - _t0
@@ -110,7 +141,10 @@ func _draw_all() -> void:
 	_draw_top_panel(vp)
 	var fps := Engine.get_frames_per_second()
 	var fc := Color(0.5, 1, 0.5) if fps >= 50 else (Color(1, 0.85, 0.3) if fps >= 30 else Color(1, 0.4, 0.3))
-	_text(Vector2(10, 22), "FPS: %d" % fps, 16, fc)
+	if fps != _fps_key:
+		_fps_key = fps
+		_fps_text = "FPS: %d" % fps
+	_text(Vector2(10, 22), _fps_text, 16, fc)
 	_draw_kill_feed(vp)
 	_draw_messages(vp)
 	_draw_damage_panel(vp, pl)
@@ -201,13 +235,13 @@ func _draw_gun_marker(cam: Camera3D, vp: Vector2, pl: Tank, rig: Node3D) -> void
 	# where the gun currently points
 	var mt := pl.muzzle_transform()
 	var dir := pl.gun_direction()
-	var q := PhysicsRayQueryParameters3D.create(mt.origin, mt.origin + dir * 1500.0,
-		Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR)
-	var ex: Array[RID] = []
+	_gun_exclude.clear()
 	for b: Node in pl.armor_bodies:
-		ex.append(b.get_rid())
-	q.exclude = ex
-	var res := pl.get_world_3d().direct_space_state.intersect_ray(q)
+		_gun_exclude.append(b.get_rid())
+	_gun_query.from = mt.origin
+	_gun_query.to = mt.origin + dir * 1500.0
+	_gun_query.exclude = _gun_exclude
+	var res := pl.get_world_3d().direct_space_state.intersect_ray(_gun_query)
 	var hp: Vector3 = mt.origin + dir * 1500.0 if res.is_empty() else res.position
 	if cam.is_position_behind(hp):
 		return
@@ -251,7 +285,7 @@ func _draw_markers(cam: Camera3D, vp: Vector2) -> void:
 		var col := GREEN if ally else RED
 		var w := 64.0
 		var f: float = t.hp / t.max_hp
-		_text(sp + Vector2(-w, -10), "%s  %s" % [t.spec.name, t.display_name], 14, col, HORIZONTAL_ALIGNMENT_CENTER, w * 2)
+		_text(sp + Vector2(-w, -10), t.marker_label, 14, col, HORIZONTAL_ALIGNMENT_CENTER, w * 2)
 		draw_rect(Rect2(sp + Vector2(-w * 0.5, -4), Vector2(w, 6)), Color(0, 0, 0, 0.6))
 		draw_rect(Rect2(sp + Vector2(-w * 0.5 + 1, -3), Vector2((w - 2) * f, 4)), col)
 		if not ally:
@@ -276,16 +310,29 @@ func _tank_icon(pos: Vector2, t: Tank, col: Color) -> void:
 
 func _draw_top_panel(vp: Vector2) -> void:
 	var cx := vp.x * 0.5
-	var allies: Array = battle.tanks.filter(func(t): return t.team == battle.my_team)
-	var enemies: Array = battle.tanks.filter(func(t): return t.team != battle.my_team)
 	draw_rect(Rect2(cx - 70, 6, 140, 58), Color(0, 0, 0, 0.5))
 	var left: float = battle.TIME_LIMIT - battle.time
-	_text(Vector2(cx - 70, 26), "%d:%02d" % [int(left) / 60, int(left) % 60], 18, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 140)
-	_text(Vector2(cx - 70, 56), "%d  :  %d" % [battle.alive_count(0), battle.alive_count(1)], 26, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 140)
-	for i in allies.size():
-		_tank_icon(Vector2(cx - 120 - i * 44, 12), allies[i], GREEN)
-	for i in enemies.size():
-		_tank_icon(Vector2(cx + 82 + i * 44, 12), enemies[i], RED)
+	var sec := maxi(0, int(left))
+	if sec != _top_timer_sec:
+		_top_timer_sec = sec
+		_top_timer_text = "%d:%02d" % [sec / 60, sec % 60]
+	_text(Vector2(cx - 70, 26), _top_timer_text, 18, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 140)
+	var alive0: int = battle.alive_count(0)
+	var alive1: int = battle.alive_count(1)
+	var score_key := alive0 * 100 + alive1
+	if score_key != _top_score_key:
+		_top_score_key = score_key
+		_top_score_text = "%d  :  %d" % [alive0, alive1]
+	_text(Vector2(cx - 70, 56), _top_score_text, 26, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 140)
+	var ai := 0
+	var ei := 0
+	for t: Tank in battle.tanks:
+		if t.team == battle.my_team:
+			_tank_icon(Vector2(cx - 120 - ai * 44, 12), t, GREEN)
+			ai += 1
+		else:
+			_tank_icon(Vector2(cx + 82 + ei * 44, 12), t, RED)
+			ei += 1
 	# capture bars
 	var y := 78.0
 	for team in 2:
@@ -328,19 +375,40 @@ func _draw_damage_panel(vp: Vector2, pl: Tank) -> void:
 	var hc := Color(0.35, 0.9, 0.35).lerp(Color(1, 0.3, 0.2), 1.0 - f)
 	draw_rect(Rect2(o + Vector2(12, 40), Vector2(306, 20)), Color(0, 0, 0, 0.7))
 	draw_rect(Rect2(o + Vector2(14, 42), Vector2(302 * f, 16)), hc)
-	_text(o + Vector2(12, 56), "%d / %d" % [int(pl.hp), int(pl.max_hp)], 14, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 306)
-	_text(o + Vector2(12, 88), "Sebesség: %d km/h" % int(absf(pl.speed) * 3.6), 16, Color(1, 1, 1))
+	var hp_key := int(pl.hp) * 100000 + int(pl.max_hp)
+	if hp_key != _hp_key:
+		_hp_key = hp_key
+		_hp_text = "%d / %d" % [int(pl.hp), int(pl.max_hp)]
+	_text(o + Vector2(12, 56), _hp_text, 14, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER, 306)
+	var speed_key := int(absf(pl.speed) * 3.6)
+	if speed_key != _speed_key:
+		_speed_key = speed_key
+		_speed_text = "Sebesség: %d km/h" % speed_key
+	_text(o + Vector2(12, 88), _speed_text, 16, Color(1, 1, 1))
 	if pl.reload_left > 0.0:
-		_text(o + Vector2(180, 88), "Töltés: %.1f s" % pl.reload_left, 16, Color(1.0, 0.65, 0.3))
+		var reload_key := int(pl.reload_left * 10.0)
+		if reload_key != _reload_key:
+			_reload_key = reload_key
+			_reload_text = "Töltés: %.1f s" % pl.reload_left
+		_text(o + Vector2(180, 88), _reload_text, 16, Color(1.0, 0.65, 0.3))
 	else:
+		_reload_key = -1
 		_text(o + Vector2(180, 88), "TÖLTVE", 16, Color(0.4, 1.0, 0.4))
-	_text(o + Vector2(12, 116), "Sebzés: %d    Kilövés: %d" % [int(pl.damage_dealt), pl.kills], 16, Color(0.95, 0.85, 0.6))
+	var dmg_key := int(pl.damage_dealt) * 10000 + pl.kills
+	if dmg_key != _dmg_key:
+		_dmg_key = dmg_key
+		_dmg_text = "Sebzés: %d    Kilövés: %d" % [int(pl.damage_dealt), pl.kills]
+	_text(o + Vector2(12, 116), _dmg_text, 16, Color(0.95, 0.85, 0.6))
 	if pl.track_broken > 0.0:
 		_text(o + Vector2(12, 146), "LÁNCTALP SÉRÜLT  (%.1f s)" % pl.track_broken, 16, Color(1.0, 0.35, 0.3))
 	elif not pl.alive:
 		_text(o + Vector2(12, 146), "MEGSEMMISÜLT", 16, RED)
 	else:
-		_text(o + Vector2(12, 146), "Átütés: %d mm   Sebzés: %d" % [int(pl.spec.pen), int(pl.spec.damage)], 14, Color(0.75, 0.75, 0.75))
+		var pen_key := int(pl.spec.pen) * 100000 + int(pl.spec.damage)
+		if pen_key != _pen_key:
+			_pen_key = pen_key
+			_pen_text = "Átütés: %d mm   Sebzés: %d" % [int(pl.spec.pen), int(pl.spec.damage)]
+		_text(o + Vector2(12, 146), _pen_text, 14, Color(0.75, 0.75, 0.75))
 
 
 func _draw_minimap(vp: Vector2, pl: Tank, rig: Node3D) -> void:
@@ -349,8 +417,6 @@ func _draw_minimap(vp: Vector2, pl: Tank, rig: Node3D) -> void:
 	var tr: Node = battle.terrain
 	draw_rect(Rect2(o - Vector2(3, 3), Vector2(size + 6, size + 6)), Color(0, 0, 0, 0.7))
 	draw_texture_rect(tr.minimap_tex, Rect2(o, Vector2(size, size)), false)
-	var to_map := func(p: Vector3) -> Vector2:
-		return o + Vector2((p.x + tr.PLAY) / (2.0 * tr.PLAY), (p.z + tr.PLAY) / (2.0 * tr.PLAY)) * size
 	# grid
 	for i in range(1, 10):
 		var g := size * i / 10.0
@@ -358,18 +424,19 @@ func _draw_minimap(vp: Vector2, pl: Tank, rig: Node3D) -> void:
 		draw_line(o + Vector2(0, g), o + Vector2(size, g), Color(0, 0, 0, 0.15), 1)
 	# bases
 	for team in 2:
-		var bp: Vector2 = to_map.call(tr.BASES[team])
+		var bv: Vector3 = tr.BASES[team]
+		var bp := o + Vector2((bv.x + tr.PLAY) / (2.0 * tr.PLAY), (bv.z + tr.PLAY) / (2.0 * tr.PLAY)) * size
 		var c := GREEN if team == battle.my_team else RED
 		draw_arc(bp, tr.BASE_R / (2.0 * tr.PLAY) * size, 0, TAU, 24, c, 2.0)
 		draw_circle(bp, 3, c)
 	# view range and camera direction
-	var pp: Vector2 = to_map.call(pl.global_position)
+	var pp := o + Vector2((pl.global_position.x + tr.PLAY) / (2.0 * tr.PLAY), (pl.global_position.z + tr.PLAY) / (2.0 * tr.PLAY)) * size
 	draw_arc(pp, pl.spec.view_range / (2.0 * tr.PLAY) * size, 0, TAU, 64, Color(1, 1, 1, 0.35), 1.0)
 	var f := Vector2(-sin(rig.yaw), -cos(rig.yaw))
 	draw_line(pp, pp + f * 40.0, Color(1, 1, 1, 0.5), 1.5)
 	for t: Tank in battle.tanks:
 		var ally: bool = t.team == pl.team
-		var p: Vector2 = to_map.call(t.global_position)
+		var p := o + Vector2((t.global_position.x + tr.PLAY) / (2.0 * tr.PLAY), (t.global_position.z + tr.PLAY) / (2.0 * tr.PLAY)) * size
 		if not t.alive:
 			var c := Color(0.25, 0.25, 0.25)
 			draw_line(p + Vector2(-4, -4), p + Vector2(4, 4), c, 2)
@@ -378,7 +445,7 @@ func _draw_minimap(vp: Vector2, pl: Tank, rig: Node3D) -> void:
 		var col := GREEN if ally else RED
 		if not ally and not t.visible_to_player:
 			if battle.time - t.last_seen_time < 20.0 and t.last_seen_time > 0.0:
-				p = to_map.call(t.last_seen_pos)
+				p = o + Vector2((t.last_seen_pos.x + tr.PLAY) / (2.0 * tr.PLAY), (t.last_seen_pos.z + tr.PLAY) / (2.0 * tr.PLAY)) * size
 				col = Color(0.75, 0.75, 0.75, 0.6)
 			else:
 				continue

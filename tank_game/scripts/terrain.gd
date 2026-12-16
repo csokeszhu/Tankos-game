@@ -18,6 +18,7 @@ var nav_step := 15.0
 var nav_n := 0
 var minimap_tex: ImageTexture
 var house_rects: Array = []
+var visual_only := true
 
 var n_big := FastNoiseLite.new()
 var n_mid := FastNoiseLite.new()
@@ -31,7 +32,8 @@ const ROADS := [
 ]
 
 
-func generate() -> void:
+func generate(simulation_only := false) -> void:
+	visual_only = not simulation_only
 	rng.seed = 1943
 	n_big.seed = 7
 	n_big.frequency = 1.0 / 230.0
@@ -43,19 +45,22 @@ func generate() -> void:
 	n_small.frequency = 1.0 / 14.0
 	var t0 := Time.get_ticks_msec()
 	_build_heights()
-	_build_mesh()
+	if visual_only:
+		_build_mesh()
 	_build_collision()
 	_build_border()
 	_build_bases()
-	batching = true
+	batching = visual_only
 	_build_village()
 	_build_trees_and_bushes()
 	_build_rocks_and_hay()
-	_flush_batches()
-	_build_grass()
+	if visual_only:
+		_flush_batches()
+		_build_grass()
 	_build_nav()
-	_build_minimap()
-	print("terrain generated in ", Time.get_ticks_msec() - t0, " ms")
+	if visual_only:
+		_build_minimap()
+	print("terrain generated%s in %d ms" % ["" if visual_only else " (simulation only)", Time.get_ticks_msec() - t0])
 
 
 # ============================================================================ heights
@@ -293,7 +298,7 @@ var _mat_cache := {}
 var _unit := {}
 var batching := false
 var batches := {}                 # key -> {mesh, mat, shadows, xf: Array[Transform3D], mm}
-const BATCH_CELL := 270.0
+const BATCH_CELL := 400.0
 
 
 func _mat(color: Color, rough := 0.9) -> StandardMaterial3D:
@@ -392,6 +397,8 @@ func _static_box(parent: Node3D, size: Vector3, pos: Vector3, layer: int) -> Sta
 
 
 func _mesh(parent: Node3D, mesh: Mesh, xf: Transform3D, mat: Material = null, shadows := true) -> MeshInstance3D:
+	if not visual_only:
+		return null
 	if batching:
 		var ref := _batch_add(mesh, mat, parent.global_transform * xf, shadows)
 		if "batch_refs" in parent:
@@ -418,6 +425,14 @@ func _blocked(p: Vector2, margin := 0.0) -> bool:
 
 # ============================================================================ border & bases
 func _build_border() -> void:
+	if not visual_only:
+		for side in 4:
+			var horizontal := side < 2
+			var s := -1.0 if side % 2 == 0 else 1.0
+			var size := Vector3(2 * PLAY + 20, 80, 6) if horizontal else Vector3(6, 80, 2 * PLAY + 20)
+			var pos := Vector3(0, 30, s * (PLAY + 3)) if horizontal else Vector3(s * (PLAY + 3), 30, 0)
+			_static_box(self, size, pos, Tank.LAYER_OBSTACLE)
+		return
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
@@ -476,6 +491,11 @@ void fragment() {
 
 
 func _build_bases() -> void:
+	if not visual_only:
+		for t in 2:
+			var b: Vector3 = BASES[t]
+			obstacles.append({"p": Vector2(b.x, b.z), "r": 1.0})
+		return
 	var cols := [Color(0.25, 0.9, 0.3), Color(0.95, 0.2, 0.15)]
 	for t in 2:
 		var b: Vector3 = BASES[t]
@@ -663,7 +683,8 @@ func _tree_assets() -> void:
 
 
 func _tree(p: Vector3, kind: int) -> void:
-	_tree_assets()
+	if visual_only:
+		_tree_assets()
 	var tm := _tree_meshes
 	var body := StaticBody3D.new()
 	body.set_script(preload("res://scripts/breakable.gd"))
@@ -682,7 +703,8 @@ func _tree(p: Vector3, kind: int) -> void:
 	body.add_child(cs)
 	var leaves: Color = LEAF_DARK if rng.randf() < 0.5 else LEAF_LIGHT
 	if kind == 0:
-		_mesh(body, tm.trunk, Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3(0, 3 * s, 0)), tm.bark)
+		if visual_only:
+			_mesh(body, tm.trunk, Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3(0, 3 * s, 0)), tm.bark)
 		for k in 6:
 			var a := TAU * k / 6.0 + rng.randf() * 0.5
 			var rr := rng.randf_range(0.8, 1.7) if k > 0 else 0.0
@@ -691,7 +713,8 @@ func _tree(p: Vector3, kind: int) -> void:
 			var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc, sc * 0.85, sc))
 			_crown(body, rng.randi() % 4, Transform3D(b, off), leaves)
 	else:
-		_mesh(body, tm.birch_trunk, Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3(0, 4 * s, 0)), tm.birch)
+		if visual_only:
+			_mesh(body, tm.birch_trunk, Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3(0, 4 * s, 0)), tm.birch)
 		for k in 4:
 			var off := Vector3(rng.randf_range(-0.5, 0.5), 5.0 + k * 1.5 + rng.randf_range(-0.3, 0.3), rng.randf_range(-0.5, 0.5)) * s
 			var sc := Vector3(1.4, 1.6, 1.4) * (1.15 - k * 0.15) * rng.randf_range(0.85, 1.1) * s
@@ -712,7 +735,8 @@ func _tree(p: Vector3, kind: int) -> void:
 
 
 func _bush(p: Vector3) -> void:
-	_tree_assets()
+	if visual_only:
+		_tree_assets()
 	var s := rng.randf_range(0.7, 1.4)
 	var root := StaticBody3D.new()
 	root.collision_layer = Tank.LAYER_FOLIAGE
@@ -811,8 +835,11 @@ func _rock_mesh(seed_: int) -> ArrayMesh:
 
 
 func _build_rocks_and_hay() -> void:
-	var meshes := [_rock_mesh(1), _rock_mesh(2), _rock_mesh(3)]
-	var rm := _mat(Color(0.33, 0.31, 0.28), 0.95)
+	var meshes: Array = []
+	var rm: Material = null
+	if visual_only:
+		meshes = [_rock_mesh(1), _rock_mesh(2), _rock_mesh(3)]
+		rm = _mat(Color(0.33, 0.31, 0.28), 0.95)
 	var spots: Array = []
 	for i in 26:
 		var a := rng.randf() * TAU
@@ -832,7 +859,9 @@ func _build_rocks_and_hay() -> void:
 		add_child(body)
 		body.position = Vector3(p2.x, height_at(p2.x, p2.y) - 0.25 * s, p2.y)
 		body.rotation.y = rng.randf() * TAU
-		_mesh(body, meshes[rng.randi() % 3], Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3.ZERO), rm)
+		var rock_idx := rng.randi() % 3
+		if visual_only:
+			_mesh(body, meshes[rock_idx], Transform3D(Basis().scaled(Vector3(s, s, s)), Vector3.ZERO), rm)
 		var cs := CollisionShape3D.new()
 		var sph := SphereShape3D.new()
 		sph.radius = s * 0.95
@@ -840,12 +869,16 @@ func _build_rocks_and_hay() -> void:
 		body.add_child(cs)
 		obstacles.append({"p": p2, "r": s + 1.0})
 	# haystacks in the eastern / western fields
-	var hm := _mat(Color(0.55, 0.45, 0.22), 1.0)
-	var hay := CylinderMesh.new()
-	hay.top_radius = 0.6
-	hay.bottom_radius = 2.0
-	hay.height = 3.2
-	hay.radial_segments = 12
+	var hm: Material = null
+	var hay: Mesh = null
+	if visual_only:
+		hm = _mat(Color(0.55, 0.45, 0.22), 1.0)
+		var cyl_mesh := CylinderMesh.new()
+		cyl_mesh.top_radius = 0.6
+		cyl_mesh.bottom_radius = 2.0
+		cyl_mesh.height = 3.2
+		cyl_mesh.radial_segments = 12
+		hay = cyl_mesh
 	for i in 22:
 		var x := rng.randf_range(-260, 260)
 		var z := rng.randf_range(-170, 120)
@@ -859,7 +892,8 @@ func _build_rocks_and_hay() -> void:
 		body.collision_mask = 0
 		add_child(body)
 		body.position = Vector3(x, height_at(x, z), z)
-		_mesh(body, hay, Transform3D(Basis(), Vector3(0, 1.5, 0)), hm)
+		if visual_only:
+			_mesh(body, hay, Transform3D(Basis(), Vector3(0, 1.5, 0)), hm)
 		var cs := CollisionShape3D.new()
 		var cyl := CylinderShape3D.new()
 		cyl.radius = 1.8
@@ -1064,7 +1098,7 @@ func _blob_mesh(seed_: int, radial := 16, rings := 10) -> ArrayMesh:
 
 const LEAF_DARK := Color(0.085, 0.13, 0.04)
 const LEAF_LIGHT := Color(0.15, 0.19, 0.06)
-const CROWN_CELL := 200.0
+const CROWN_CELL := 400.0
 const CROWN_LOD := 130.0
 
 
@@ -1106,10 +1140,14 @@ void fragment() {
 
 ## Tree/bush crown: batched with a distance LOD (full sphere near, light sphere beyond CROWN_LOD).
 func _crown(parent: Node3D, idx: int, xf: Transform3D, col: Color) -> void:
+	# Consume the colour variation even in simulation-only mode: later tree placement
+	# uses the same shared RNG stream and must stay identical on server and client.
+	var c := col * rng.randf_range(0.88, 1.12)
+	if not visual_only:
+		return
 	_tree_assets()
 	idx = idx % 2
 	var world := parent.global_transform * xf
-	var c := col * rng.randf_range(0.88, 1.12)
 	if OS.has_feature("web"):
 		c = c * 1.25
 	c.a = 1.0

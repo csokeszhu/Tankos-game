@@ -27,6 +27,7 @@ var whizzed := false
 var travelled := 0.0
 var cosmetic := false
 var key := ""
+var _query := PhysicsRayQueryParameters3D.new()
 
 
 func setup(p_shooter: Tank, pos: Vector3, p_vel: Vector3, p_battle: Node) -> void:
@@ -39,6 +40,8 @@ func setup(p_shooter: Tank, pos: Vector3, p_vel: Vector3, p_battle: Node) -> voi
 	for b: Node in p_shooter.armor_bodies:
 		exclude.append(b.get_rid())
 	exclude.append(p_shooter.get_rid())
+	_query.collision_mask = Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR
+	_query.exclude = exclude
 	tracer = FX.tracer_mesh()
 	add_child(tracer)
 	global_position = pos
@@ -81,9 +84,9 @@ func _physics_process(dt: float) -> void:
 	var from := global_position
 	vel.y -= GRAVITY * dt
 	var to := from + vel * dt
-	var mask := Tank.LAYER_TERRAIN | Tank.LAYER_OBSTACLE | Tank.LAYER_ARMOR
-	var q := PhysicsRayQueryParameters3D.create(from, to, mask, exclude)
-	var res := get_world_3d().direct_space_state.intersect_ray(q)
+	_query.from = from
+	_query.to = to
+	var res := get_world_3d().direct_space_state.intersect_ray(_query)
 	# near-miss "whizz" for the local player
 	if not whizzed and battle.player and battle.player.alive and shooter != battle.player:
 		var pp: Vector3 = battle.player.global_position + Vector3.UP * 1.8

@@ -12,6 +12,7 @@ var cam: Camera3D
 
 func _ready() -> void:
 	name = "Warmup"
+	add_to_group("fx_host")
 	_run()
 
 
@@ -70,32 +71,15 @@ func _run() -> void:
 	cam.look_at(tanks[0].global_position + Vector3.UP, Vector3.UP)
 	var fwd: Vector3 = ((tanks[0].global_position - spot) * Vector3(1, 0, 1)).normalized()
 	var ground: Vector3 = tanks[0].global_position - fwd * 3.0
-	var p := ground + Vector3.UP * 1.5
 	var holder := Node3D.new()
 	add_child(holder)
-	var steps: Array[Callable] = [
-		func(): FX.muzzle_flash(holder, Transform3D(Basis(fwd, Vector3.UP, fwd.cross(Vector3.UP)), p), true),
-		func(): FX.ground_blast(holder, ground, terrain),
-		func(): FX.sparks(holder, p, Vector3.UP),
-		func(): FX.penetration(holder, p, Vector3.UP),
-		func(): FX.ricochet_streak(holder, p, Vector3.UP),
-		func(): FX.dirt_hit(holder, ground),
-		func(): FX.explosion(holder, p, 1.0),
-		func(): FX.wreck_fire(holder, holder),
-		func(): FX.smoke_trail(holder),
-		func(): holder.add_child(FX.tracer_mesh()),
-		func():
-			for e: GPUParticles3D in [FX.exhaust_emitter(), FX.dust_emitter()]:
-				holder.add_child(e)
-				e.global_position = p
-				e.emitting = true,
-	]
-	for s in steps:
+	for s in FX.warm_steps(holder, ground, fwd, terrain):
 		s.call()
 		await _step(3)
 		if not _alive():
 			return
 	holder.queue_free()
+	FX.cancel_active(self)
 	for t: Tank in tanks:
 		t.queue_free()
 	cam.queue_free()
