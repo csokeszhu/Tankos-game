@@ -421,6 +421,9 @@ A hat új tank a `tank_game/assets/tanks/<id>/` mappában van. Minden tankhoz ta
 - kerekek (`W_<fajta>_<oldal>_<n>`, a fajta: `road`, `sprocket`, `idler`, `roller`);
 - `Link`.
 
+A sziluettek valódi, méretarányos rajzokról mért méretekből készültek. A forrásokat és a mért adatokat lásd:
+[MODELL_REFERENCIAK.md](MODELL_REFERENCIAK.md).
+
 Amíg a modulrendszer nincs kész, a játék a `_2` / `_3` változatokat elrejti. A tankok fejlesztői teszthez így indíthatók:
 ```
 -- --battle --tank=pz3
