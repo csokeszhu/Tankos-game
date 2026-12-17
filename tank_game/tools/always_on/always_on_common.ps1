@@ -152,6 +152,14 @@ function Find-Cloudflared {
 
 function Get-CloudflarePublicUrl {
     param([int]$MetricsPort)
+    # cloudflared hands out the address before it reaches Cloudflare's edge; /ready answers 200 only once the
+    # tunnel is connected, so a blocked network (port 7844) never publishes a dead link.
+    try {
+        $ready = Invoke-WebRequest -UseBasicParsing -Uri ('http://127.0.0.1:{0}/ready' -f $MetricsPort) -TimeoutSec 2 -ErrorAction Stop
+        if ($ready.StatusCode -ne 200) { return $null }
+    } catch {
+        return $null
+    }
     try {
         $r = Invoke-RestMethod -Uri ('http://127.0.0.1:{0}/quicktunnel' -f $MetricsPort) -TimeoutSec 2 -ErrorAction Stop
         $h = [string]$r.hostname

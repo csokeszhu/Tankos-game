@@ -181,8 +181,10 @@ function Show-Status {
     $live = Get-TunnelPublicUrl $cfg $httpPort
     if ($live) {
         Write-Output ('Public: ' + $live)
+    } elseif ($tunnelKind -eq 'ngrok') {
+        Write-Output ('Public: ' + (Get-ConfiguredPublicUrl) + '  (last known)')
     } else {
-        Write-Output ('Public: ' + (Get-ConfiguredPublicUrl))
+        Write-Output ('Public: none yet - the ' + $tunnelKind + ' tunnel is not connected (see ' + $tunnelKind + '.err.log in the log directory)')
     }
     Write-Output ('Config: ' + $ao.ConfigPath)
     Write-Output ('Logs  : ' + $ao.LogDir)

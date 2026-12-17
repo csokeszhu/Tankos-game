@@ -91,15 +91,8 @@ function Get-LiveTunnelUrl {
     if ($tunnelKind -eq 'ngrok') { return (Get-NgrokPublicUrl $httpPort) }
     if ($tunnelKind -eq 'none' -or -not (Test-ProcessAlive $script:tunnelProcess)) { return $null }
     if ($tunnelKind -eq 'localhostrun') { return (Get-LocalhostRunPublicUrl $ao) }
-    $u = Get-CloudflarePublicUrl $metricsPort
-    if ($u) { return $u }
-    # fallback: cloudflared prints the address in its log
-    try {
-        $m = Select-String -LiteralPath $tunnelErr -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches -ErrorAction Stop | Select-Object -Last 1
-        if ($m) { return ($m.Matches[-1].Value + '/') }
-    } catch {
-    }
-    return $null
+    # only once the tunnel is connected to Cloudflare (see Get-CloudflarePublicUrl)
+    return (Get-CloudflarePublicUrl $metricsPort)
 }
 
 Set-Content -LiteralPath $ao.GuardPid -Value $PID -Encoding ASCII
