@@ -1,4 +1,4 @@
-# Keeps the browser server and the ngrok tunnel alive for the permanent web client.
+# Keeps the browser server (room hub) and the public tunnel (Cloudflare quick tunnel by default) alive.
 # It is started hidden at user logon by always_on_start.vbs.
 
 $ErrorActionPreference = 'Stop'
@@ -45,71 +45,128 @@ if ($httpPort -le 0 -or $httpPort -gt 65535 -or $roomPortBase -le 0 -or $roomPor
 }
 $dataDir = [string](Get-ConfigValue $cfg 'data_dir' $ao.DataDir)
 if ([string]::IsNullOrWhiteSpace($dataDir)) { $dataDir = $ao.DataDir }
-$publicUrl = [string](Get-ConfigValue $cfg 'public_url' '')
 $godotExe = [string](Get-ConfigValue $cfg 'godot_exe' $ao.GodotExe)
-$ngrokExe = [string](Get-ConfigValue $cfg 'ngrok_exe' '')
 if ([string]::IsNullOrWhiteSpace($godotExe)) { $godotExe = $ao.GodotExe }
-if ([string]::IsNullOrWhiteSpace($ngrokExe)) {
-    $ngrokCommand = Get-Command ngrok -ErrorAction SilentlyContinue
-    if ($null -ne $ngrokCommand) { $ngrokExe = $ngrokCommand.Source }
+
+# Public tunnel (server.json "tunnel"):
+#   'cloudflare' (default)   - free quick tunnel via cloudflared, no traffic quota (needs outbound port 7844)
+#   'localhostrun'           - free, no account, Windows' own ssh client (port 22); the free tier throttles
+#   'ngrok'                  - static dev domain, 1 GB/month on the free plan
+#   'none'                   - local only
+# The localhost.run and Cloudflare addresses are random and change when the tunnel restarts.
+$tunnelKind = Get-TunnelKind $cfg
+$metricsPort = [int](Get-ConfigValue $cfg 'cloudflared_metrics_port' 20241)
+$tunnelExe = ''
+if ($tunnelKind -eq 'ngrok') {
+    $tunnelExe = [string](Get-ConfigValue $cfg 'ngrok_exe' '')
+    if ([string]::IsNullOrWhiteSpace($tunnelExe)) {
+        $ngrokCommand = Get-Command ngrok -ErrorAction SilentlyContinue
+        if ($null -ne $ngrokCommand) { $tunnelExe = $ngrokCommand.Source }
+    }
+} elseif ($tunnelKind -eq 'cloudflare') {
+    $tunnelExe = Find-Cloudflared $ao ([string](Get-ConfigValue $cfg 'cloudflared_exe' ''))
+} elseif ($tunnelKind -eq 'localhostrun') {
+    $tunnelExe = Find-Ssh
+}
+$tunnelLog = Join-Path $ao.LogDir ($tunnelKind + '.log')
+$tunnelErr = Join-Path $ao.LogDir ($tunnelKind + '.err.log')
+
+# A quick tunnel address from an earlier run is dead; ngrok keeps its static domain.
+$publicUrl = ''
+if ($tunnelKind -eq 'ngrok') { $publicUrl = [string](Get-ConfigValue $cfg 'public_url' '') }
+
+# The hub reads the current public address from this file, so a new tunnel address needs no server restart.
+function Write-PublicUrlFile {
+    param([string]$Url)
+    try {
+        $dir = Split-Path -Parent $ao.PublicUrlFile
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Set-Content -LiteralPath $ao.PublicUrlFile -Value $Url -Encoding ASCII
+    } catch {
+    }
+}
+Write-PublicUrlFile $publicUrl
+
+function Get-LiveTunnelUrl {
+    if ($tunnelKind -eq 'ngrok') { return (Get-NgrokPublicUrl $httpPort) }
+    if ($tunnelKind -eq 'none' -or -not (Test-ProcessAlive $script:tunnelProcess)) { return $null }
+    if ($tunnelKind -eq 'localhostrun') { return (Get-LocalhostRunPublicUrl $ao) }
+    $u = Get-CloudflarePublicUrl $metricsPort
+    if ($u) { return $u }
+    # fallback: cloudflared prints the address in its log
+    try {
+        $m = Select-String -LiteralPath $tunnelErr -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches -ErrorAction Stop | Select-Object -Last 1
+        if ($m) { return ($m.Matches[-1].Value + '/') }
+    } catch {
+    }
+    return $null
 }
 
 Set-Content -LiteralPath $ao.GuardPid -Value $PID -Encoding ASCII
-Write-GuardLog ('Guard started, pid={0}, http={1}, rooms from port {2}' -f $PID, $httpPort, $roomPortBase)
+Write-GuardLog ('Guard started, pid={0}, http={1}, rooms from port {2}, tunnel={3}' -f $PID, $httpPort, $roomPortBase, $tunnelKind)
 
-$ngrokProcess = $null
+$script:tunnelProcess = $null
 $godotProcess = $null
-$ngrokFailures = 0
+$tunnelFailures = 0
 $godotFailures = 0
-$ngrokNextStart = Get-Date
+$tunnelNextStart = Get-Date
 $godotNextStart = Get-Date
 $godotStartedAt = Get-Date
 $healthFailures = 0
-$appliedPublicUrl = $null
 $portWarnAt = [datetime]::MinValue
 $missingBuildAt = [datetime]::MinValue
 
 while ($true) {
     try {
         $now = Get-Date
-        $liveUrl = Get-NgrokPublicUrl $httpPort
+        $liveUrl = Get-LiveTunnelUrl
         if ($liveUrl -and ($liveUrl -ne $publicUrl)) {
             $publicUrl = $liveUrl
-            $cfg.public_url = $publicUrl
+            $cfg | Add-Member -NotePropertyName public_url -NotePropertyValue $publicUrl -Force
             Save-AlwaysOnConfig $ao $cfg
+            Write-PublicUrlFile $publicUrl
             Write-GuardLog ('Public URL updated: {0}' -f $publicUrl)
         }
 
-        if (-not (Test-ProcessAlive $ngrokProcess)) {
-            if ($null -ne $ngrokProcess) {
-                $delay = [int][math]::Min(60, 5 * [math]::Pow(2, $ngrokFailures))
-                Write-GuardLog ('ngrok exited; restart in {0}s.' -f $delay)
-                $ngrokNextStart = $now.AddSeconds($delay)
-                $ngrokFailures = [math]::Min(5, $ngrokFailures + 1)
+        if ($tunnelKind -ne 'none') {
+            if (-not (Test-ProcessAlive $script:tunnelProcess)) {
+                if ($null -ne $script:tunnelProcess) {
+                    $delay = [int][math]::Min(60, 5 * [math]::Pow(2, $tunnelFailures))
+                    Write-GuardLog ('{0} exited; restart in {1}s.' -f $tunnelKind, $delay)
+                    $tunnelNextStart = $now.AddSeconds($delay)
+                    $tunnelFailures = [math]::Min(5, $tunnelFailures + 1)
+                }
+                $script:tunnelProcess = $null
             }
-            $ngrokProcess = $null
-        }
-        if (-not $liveUrl -and -not (Test-ProcessAlive $ngrokProcess) -and $now -ge $ngrokNextStart) {
-            if (-not (Test-Path -LiteralPath $ngrokExe)) {
-                Write-GuardLog ('ngrok executable not found: {0}' -f $ngrokExe)
-                $ngrokNextStart = $now.AddSeconds(30)
-            } else {
-                try {
-                    $ngrokLog = Join-Path $ao.LogDir 'ngrok.log'
-                    $ngrokErr = Join-Path $ao.LogDir 'ngrok.err.log'
-                    $ngrokProcess = Start-Process -FilePath $ngrokExe -ArgumentList ('http {0} --log stdout' -f $httpPort) -WindowStyle Hidden -RedirectStandardOutput $ngrokLog -RedirectStandardError $ngrokErr -PassThru
-                    Set-Content -LiteralPath $ao.NgrokPid -Value $ngrokProcess.Id -Encoding ASCII
-                    Write-GuardLog ('ngrok started, pid={0}.' -f $ngrokProcess.Id)
-                    $ngrokNextStart = $now.AddSeconds(5)
-                } catch {
-                    Write-GuardLog ('Could not start ngrok: {0}' -f $_.Exception.Message)
-                    $ngrokProcess = $null
-                    $ngrokNextStart = $now.AddSeconds([math]::Min(60, 5 * [math]::Pow(2, $ngrokFailures)))
-                    $ngrokFailures = [math]::Min(5, $ngrokFailures + 1)
+            # ngrok: an agent started elsewhere for our port is used as it is
+            $needOwn = -not (Test-ProcessAlive $script:tunnelProcess) -and -not ($tunnelKind -eq 'ngrok' -and $liveUrl)
+            if ($needOwn -and $now -ge $tunnelNextStart) {
+                if ([string]::IsNullOrWhiteSpace($tunnelExe) -or -not (Test-Path -LiteralPath $tunnelExe)) {
+                    Write-GuardLog ('{0} executable not found ({1}); the local client still works.' -f $tunnelKind, $tunnelExe)
+                    $tunnelNextStart = $now.AddSeconds(60)
+                } else {
+                    try {
+                        if ($tunnelKind -eq 'ngrok') {
+                            $targs = 'http {0} --log stdout' -f $httpPort
+                        } elseif ($tunnelKind -eq 'localhostrun') {
+                            $targs = '-T -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:{0} nokey@localhost.run' -f $httpPort
+                        } else {
+                            $targs = 'tunnel --no-autoupdate --metrics 127.0.0.1:{0} --url http://127.0.0.1:{1}' -f $metricsPort, $httpPort
+                        }
+                        $script:tunnelProcess = Start-Process -FilePath $tunnelExe -ArgumentList $targs -WindowStyle Hidden -RedirectStandardOutput $tunnelLog -RedirectStandardError $tunnelErr -PassThru
+                        Set-Content -LiteralPath $ao.TunnelPid -Value $script:tunnelProcess.Id -Encoding ASCII
+                        Write-GuardLog ('{0} started, pid={1}.' -f $tunnelKind, $script:tunnelProcess.Id)
+                        $tunnelNextStart = $now.AddSeconds(5)
+                    } catch {
+                        Write-GuardLog ('Could not start {0}: {1}' -f $tunnelKind, $_.Exception.Message)
+                        $script:tunnelProcess = $null
+                        $tunnelNextStart = $now.AddSeconds([math]::Min(60, 5 * [math]::Pow(2, $tunnelFailures)))
+                        $tunnelFailures = [math]::Min(5, $tunnelFailures + 1)
+                    }
                 }
             }
+            if ($liveUrl) { $tunnelFailures = 0 }
         }
-        if ($liveUrl) { $ngrokFailures = 0 }
 
         $webIndex = Join-Path $ao.WebBuildDir 'index.html'
         if (-not (Test-Path -LiteralPath $webIndex)) {
@@ -138,7 +195,7 @@ while ($true) {
                     }
                 } else {
                     try {
-                        $argsLine = '--headless --path "{0}" -- --hub --admin-token={1} --http-port={2} --room-port-base={3} --data-dir="{4}" --no-ngrok --no-profile' -f $ao.GameDir, $ownerToken, $httpPort, $roomPortBase, $dataDir
+                        $argsLine = '--headless --path "{0}" -- --hub --admin-token={1} --http-port={2} --room-port-base={3} --data-dir="{4}" --public-url-file="{5}" --no-ngrok --no-profile' -f $ao.GameDir, $ownerToken, $httpPort, $roomPortBase, $dataDir, $ao.PublicUrlFile
                         if ($publicUrl -ne '') { $argsLine += ' --public-url=' + $publicUrl }
                         $serverLog = Join-Path $ao.LogDir 'server.log'
                         $serverErr = Join-Path $ao.LogDir 'server.err.log'
@@ -146,7 +203,6 @@ while ($true) {
                         Set-Content -LiteralPath $ao.GodotPid -Value $godotProcess.Id -Encoding ASCII
                         $godotStartedAt = Get-Date
                         $healthFailures = 0
-                        $appliedPublicUrl = $publicUrl
                         Write-GuardLog ('Godot started, pid={0}, public_url={1}' -f $godotProcess.Id, $publicUrl)
                         $godotNextStart = $now.AddSeconds(5)
                     } catch {
@@ -158,27 +214,20 @@ while ($true) {
                 }
             }
         } else {
+            # (a new public address needs no restart: the hub re-reads public_url.txt)
             $uptime = ($now - $godotStartedAt).TotalSeconds
-            if ($appliedPublicUrl -ne $publicUrl -and $publicUrl -ne '') {
-                Write-GuardLog 'Public URL changed; restarting Godot to update the lobby invite link.'
-                try { Stop-Process -Id $godotProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
-                $godotProcess = $null
-                $godotNextStart = $now.AddSeconds(3)
+            $healthy = Test-PortListening $httpPort
+            if ($healthy) {
                 $healthFailures = 0
-            } else {
-                $healthy = Test-PortListening $httpPort
-                if ($healthy) {
+                $godotFailures = 0
+            } elseif ($uptime -gt 30.0) {
+                $healthFailures += 1
+                if ($healthFailures -ge 3) {
+                    Write-GuardLog 'Godot server is not listening; restarting it.'
+                    try { Stop-Process -Id $godotProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
+                    $godotProcess = $null
+                    $godotNextStart = $now.AddSeconds(5)
                     $healthFailures = 0
-                    $godotFailures = 0
-                } elseif ($uptime -gt 30.0) {
-                    $healthFailures += 1
-                    if ($healthFailures -ge 3) {
-                        Write-GuardLog 'Godot server is not listening; restarting it.'
-                        try { Stop-Process -Id $godotProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
-                        $godotProcess = $null
-                        $godotNextStart = $now.AddSeconds(5)
-                        $healthFailures = 0
-                    }
                 }
             }
         }

@@ -21,8 +21,10 @@ Tervek:
 
 - Windows és **Godot 4.7.2** (a `Godot_v4.7.2-stable_win64.exe` és a `..._console.exe`) a
   `%USERPROFILE%\Godot` mappában. Letöltés: <https://godotengine.org/download/archive/4.7.2-stable/>.
-- Az állandó publikus linkhez és a szobákhoz **ngrok**: <https://ngrok.com/download>, telepítés után
-  `ngrok config add-authtoken <token>`.
+- A publikus linkhez alapból a **Cloudflare gyors alagút** kell: a `cloudflared.exe` a
+  `tank_game\tools\cloudflared\` mappában (<https://github.com/cloudflare/cloudflared/releases>,
+  `cloudflared-windows-amd64.exe`, átnevezve). Ingyenes, fiók nélküli, nincs forgalmi kerete. Választható még
+  az ngrok és a localhost.run, lásd [Publikus link (alagút)](#publikus-link-alagút).
 - A kész böngészős build a repóban van (`web_build/`), a Godot export-sablonjai csak akkor kellenek, ha a
   játékkódot módosítod és újra kell építeni.
 
@@ -36,7 +38,7 @@ A mappák:
 ## Indítás – állandó webes kliens (ajánlott)
 
 A játék elsődleges kliense a böngészős felület. A szerver ezen a gépen, Windows-ba való bejelentkezéskor
-automatikusan, látható ablak nélkül indul, az ngrok pedig állandó nyilvános linket ad. A napi használat
+automatikusan, látható ablak nélkül indul, egy ingyenes alagút pedig nyilvános linket ad. A napi használat
 egyetlen asztali parancsikon: **Acelvihar**.
 
 Egyszeri telepítés (ha még nincs):
@@ -51,13 +53,13 @@ előállítja az owner tokent, és elindítja a szervert. Nem kér adminisztrát
 - Az **Acelvihar** parancsikon a helyi owner webes klienst nyitja meg
   (`http://127.0.0.1:8060/?admin=...`). Ez a link ne kerüljön a barátokhoz: aki ezzel nyitja meg az oldalt,
   bármelyik szobát bezárhatja, és bármelyik szobában vezető lesz.
-- A **publikus link** az ngrok állandó, automatikusan kiosztott dev domainje
-  (`https://<név>.ngrok-free.dev/` vagy `.app`). Ezt kell elküldeni a barátoknak; a szobák meghívó linkje
-  ugyanez `?room=<szoba>` végződéssel. A nyilvános link nem tartalmazza az owner tokent.
+- A **publikus link** alapból egy `https://<szavak>.trycloudflare.com/` cím. Ezt kell elküldeni a
+  barátoknak; a szobák meghívó linkje ugyanez `?room=<szoba>` végződéssel. A mostani linket a
+  `always_on_ctl.ps1 -Action status` „Public:” sora mutatja. A nyilvános link nem tartalmazza az owner tokent.
 - A szerver egy **központ**: tárolja a játékosprofilokat, és minden szobának külön, grafika nélküli
   játékszervert indít ugyanezen a gépen (lásd [Profilok és szobák](#profilok-és-szobák)).
 - A böngésző bezárása nem állítja le a szervert; az a következő bejelentkezésig fut, és a
-  háttérfelügyelő újraindítja, ha a játékszerver vagy az ngrok kiesik.
+  háttérfelügyelő újraindítja, ha a játékszerver vagy az alagút kiesik.
 - A szerver akkor érhető el, ha a gép be van kapcsolva, be van jelentkezve, nem alszik, és van internet.
 - A `Szoba_letrehozasa.bat` már csak ugyanezt a webes klienst nyitja meg. A régi, konzolablakos
   ideiglenes szobaindító a `tank_game/tools/dev_temp_room.bat` fájlba került (fejlesztői használatra).
@@ -115,8 +117,7 @@ másfél perc múlva magától bezárul.
    (1 vs 1-től 7 vs 7-ig állítható), a botok nehézsége is állítható.
 
 **Barátok:** megnyitják a linket a böngészőben (Chrome, Edge vagy Firefox), a játék betölt (kb. 100 MB),
-majd profilt hoznak létre vagy belépnek. Az ngrok ingyenes linkjénél az első megnyitáskor egy figyelmeztető
-oldal jön: **Visit Site**. A saját tankot és moduljait a lobbi alsó sávjában is állíthatod.
+majd profilt hoznak létre vagy belépnek. A saját tankot és moduljait a lobbi alsó sávjában is állíthatod.
 
 Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. Az Esc elengedi, és megnyitja a menüt.
 
@@ -124,7 +125,7 @@ Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. 
 - A tulajdonos gépén fut a **központ** (`--hub`): kiszolgálja a böngészős buildet és a JSON API-t
   (`/api/...`: profilok, szobák) a 8060-as porton, és minden szobának külön, grafika nélküli Godot-folyamatot
   indít a 9100-as porttól felfelé. A böngésző a `/ws/<szoba>` címen csatlakozik, ezt a központ továbbítja a
-  szoba szerverének, ezért továbbra is elég **egy** `ngrok http 8060` alagút. Egy szobafolyamat kb. 130 MB
+  szoba szerverének, ezért elég **egy** alagút a 8060-as portra. Egy szobafolyamat kb. 130 MB
   memóriát használ.
 - A szoba szervere vezérli a csatát: botok, lövedékek, találat, sérülés, felderítés, bázisfoglalás.
 - Mindenki a saját tankját a saját gépén vezeti, így az irányítás késleltetés nélküli.
@@ -132,9 +133,24 @@ Egér: kattints egyszer a játéktérre, ekkor a böngésző befogja a kurzort. 
   protokollverzió 5, ezért a szoba minden résztvevőjének azonos build kell.
 - Ha egy játékos kilép, a tankját egy bot veszi át. A szoba addig marad nyitva, amíg van benne valaki
   (utána másfél percig); ha a központ leáll vagy újraindul, a szobái maguktól bezárulnak.
-- Az ngrok agentet a háttérfelügyelő kezeli és újraindítja. Ha a publikus link mégsem él, a
-  `always_on_ctl.ps1 -Action status` és a `%LOCALAPPDATA%\Acelvihar\logs\` naplói segítenek; kézi
-  `ngrok http 8060` indítása az állandó szerver mellé nem szükséges.
+- Az alagutat a háttérfelügyelő indítja és újraindítja. Ha a publikus link mégsem él, a
+  `always_on_ctl.ps1 -Action status` és a `%LOCALAPPDATA%\Acelvihar\logs\` naplói segítenek.
+
+## Publikus link (alagút)
+
+A `%LOCALAPPDATA%\Acelvihar\server.json` `"tunnel"` mezője választja ki (alapból `cloudflare`); a változtatás
+után `always_on_ctl.ps1 -Action restart` kell.
+
+| `tunnel` | Mi kell hozzá | Link | Megjegyzés |
+|---|---|---|---|
+| `cloudflare` (alap) | `cloudflared.exe` a `tank_game\tools\cloudflared\` mappában, kimenő 7844-es port | `https://<szavak>.trycloudflare.com/` | ingyenes, fiók nélkül, nincs forgalmi kerete; a link újrainduláskor változik; zárt (céges) hálózaton a 7844-es port gyakran tiltott (ilyenkor a Cloudflare 1033-as hibát ad) |
+| `ngrok` | ngrok + authtoken | állandó `https://<név>.ngrok-free.dev/` | a szabványos 443-as porton megy, zárt hálózaton is; az ingyenes csomag havi 1 GB forgalmat ad (kb. 10 teljes betöltés) |
+| `localhostrun` | semmi (Windows beépített `ssh`, kimenő 22-es port) | `https://<azonosító>.app.lhr.life/` | fiók nélkül, de az ingyenes szint terheléskor erősen lassít (a mérésnél percenként 60 mp késleltetés), ezért játékra nem ajánlott |
+| `none` | – | – | csak helyi játék |
+
+Ha a link megváltozik, a központ újraindítás nélkül átveszi (a felügyelő a `data\public_url.txt` fájlba írja);
+az új szobák már az új meghívó linket kapják, a futó szobák nem szűnnek meg. A barátoknak az új linket kell
+elküldeni.
 
 **Teljesítmény (böngésző):**
 - Valódi GPU-n, Chrome-ban, High fokozaton, 7 vs 7 csatában, 75 Hz-es kijelzőn a stabil szakaszban
@@ -333,9 +349,9 @@ godot --headless --path tank_game res://tests/test_server_profile.tscn -- --no-p
 - Az állandó szerver csak bejelentkezett, ébren lévő gépen és internetkapcsolattal érhető el; alvás,
   kikapcsolás vagy logoff után a publikus link nem elérhető. A következő bejelentkezéskor a rendszer
   automatikusan újraindítja.
-- Az ngrok ingyenes csomagja havi 1 GB forgalmat ad (kb. 10 teljes böngészőbetöltés); a nyolc tank
-  textúráival a böngészős build betöltése kb. 100 MB. A keret kimerülése után a publikus link a hónap
-  végéig nem elérhető, a helyi owner kliens viszont tovább működik.
+- A böngészős build első betöltése kb. 100 MB (a böngésző utána gyorsítótárazza). A Cloudflare gyors alagút
+  linkje véletlenszerű, és az alagút újraindulásakor (például gépújraindítás után) megváltozik; ilyenkor az
+  újat kell elküldeni. Az ngrok ingyenes csomagjának havi 1 GB-os kerete van.
 - A publikus linket bárki megnyithatja, aki ismeri; a tulajdonosi (owner) belépéshez szükséges token csak
   a helyi `%LOCALAPPDATA%\Acelvihar\server.json` fájlban és az owner URL-ben van, a nyilvános linkben nem.
   Profilt bárki létrehozhat, aki a linket ismeri.

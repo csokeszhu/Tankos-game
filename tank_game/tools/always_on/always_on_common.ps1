@@ -20,6 +20,9 @@ function Get-AlwaysOnPaths {
         GuardPid = Join-Path $localDir 'guard.pid'
         GodotPid = Join-Path $localDir 'godot.pid'
         NgrokPid = Join-Path $localDir 'ngrok.pid'
+        TunnelPid = Join-Path $localDir 'tunnel.pid'
+        PublicUrlFile = Join-Path (Join-Path $localDir 'data') 'public_url.txt'
+        CloudflaredLocal = Join-Path $toolsDir 'cloudflared\cloudflared.exe'
         GuardScript = Join-Path $alwaysOnDir 'always_on_guard.ps1'
         StartVbs = Join-Path $alwaysOnDir 'always_on_start.vbs'
         OpenClientVbs = Join-Path $alwaysOnDir 'open_client.vbs'
@@ -129,6 +132,71 @@ function Get-NgrokPublicUrl {
         }
     }
     return $null
+}
+
+# Cloudflare quick tunnel (free, no account, no traffic quota): cloudflared tunnel --url http://localhost:<port>
+# gives a random https://<words>.trycloudflare.com address; it changes whenever cloudflared restarts.
+function Find-Cloudflared {
+    param($Paths, [string]$Configured = '')
+    $candidates = @($Configured, $Paths.CloudflaredLocal,
+        (Join-Path ${env:ProgramFiles(x86)} 'cloudflared\cloudflared.exe'),
+        (Join-Path $env:ProgramFiles 'cloudflared\cloudflared.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\cloudflared.exe'))
+    foreach ($c in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c)) { return $c }
+    }
+    $cmd = Get-Command cloudflared -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) { return $cmd.Source }
+    return ''
+}
+
+function Get-CloudflarePublicUrl {
+    param([int]$MetricsPort)
+    try {
+        $r = Invoke-RestMethod -Uri ('http://127.0.0.1:{0}/quicktunnel' -f $MetricsPort) -TimeoutSec 2 -ErrorAction Stop
+        $h = [string]$r.hostname
+        if ($h -match '\.trycloudflare\.com$') { return ('https://' + $h + '/') }
+    } catch {
+    }
+    return $null
+}
+
+# localhost.run (free, no account, nothing to install): Windows' built-in OpenSSH client opens
+# ssh -R 80:127.0.0.1:<port> nokey@localhost.run over port 22 and gets a random https://<id>.lhr.life address.
+function Find-Ssh {
+    $p = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (Test-Path -LiteralPath $p) { return $p }
+    $cmd = Get-Command ssh -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) { return $cmd.Source }
+    return ''
+}
+
+function Get-LocalhostRunPublicUrl {
+    param($Paths)
+    $log = Join-Path $Paths.LogDir 'localhostrun.log'
+    try {
+        $m = Select-String -LiteralPath $log -Pattern 'https://[a-z0-9.-]+\.lhr\.life' -AllMatches -ErrorAction Stop | Select-Object -Last 1
+        if ($m) { return ($m.Matches[-1].Value + '/') }
+    } catch {
+    }
+    return $null
+}
+
+function Get-TunnelKind {
+    param($Config)
+    $kind = [string](Get-ConfigValue $Config 'tunnel' 'cloudflare')
+    if (@('localhostrun', 'cloudflare', 'ngrok', 'none') -notcontains $kind) { $kind = 'cloudflare' }
+    return $kind
+}
+
+# Public address of the configured tunnel ('cloudflare' default, 'localhostrun', 'ngrok' or 'none').
+function Get-TunnelPublicUrl {
+    param($Config, [int]$HttpPort)
+    $kind = Get-TunnelKind $Config
+    if ($kind -eq 'ngrok') { return (Get-NgrokPublicUrl $HttpPort) }
+    if ($kind -eq 'none') { return $null }
+    if ($kind -eq 'localhostrun') { return (Get-LocalhostRunPublicUrl (Get-AlwaysOnPaths)) }
+    return (Get-CloudflarePublicUrl ([int](Get-ConfigValue $Config 'cloudflared_metrics_port' 20241)))
 }
 
 function Stop-TrackedProcess {

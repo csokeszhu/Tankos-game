@@ -4,3 +4,6 @@ tank_game/tools/_lite_tmp/
 *.tmp
 # the .pck barely compresses, the web server sends it raw
 web_build/index.pck.gz
+
+# cloudflared.exe for the public tunnel (downloaded locally, not committed)
+tank_game/tools/cloudflared/

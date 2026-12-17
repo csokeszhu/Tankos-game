@@ -20,6 +20,9 @@ var public_url := ""
 var web: Node
 var store := ProfileStore.new()
 var rooms := {}            # id -> {id, name, owner_id, owner_name, port, pid, token, created, team_size, difficulty}
+## The always-on guard writes the current public tunnel address here (a Cloudflare quick tunnel gets a new
+## address whenever it restarts); new rooms get the new invite link without restarting the hub.
+var public_url_file := ""
 var _tick := 0.0
 var _crypto := Crypto.new()
 
@@ -38,6 +41,9 @@ func start() -> String:
 			room_port_base = int(a.substr(17))
 		elif a.begins_with("--max-rooms="):
 			max_rooms = clampi(int(a.substr(12)), 1, 32)
+		elif a.begins_with("--public-url-file="):
+			public_url_file = a.substr(18)
+	_read_public_url_file()
 	data_dir = data_dir.replace("\\", "/").simplify_path()
 	var e := store.open(data_dir)
 	if e != "":
@@ -57,7 +63,7 @@ func start() -> String:
 	if not FileAccess.file_exists(site.path_join("index.html")):
 		printerr("Figyelem: hiányzik a böngészős build (web_build). Futtasd: tank_game\\tools\\build_web.ps1")
 	print("KÖZPONT fut: http://localhost:%d/  profilok: %d  adatok: %s" % [http_port, store.accounts.size(), data_dir])
-	if public_url != "":
+	if public_url != "" and public_url_file == "":
 		print("Publikus link: ", public_url)
 	return ""
 
@@ -89,6 +95,7 @@ func _process(dt: float) -> void:
 	if _tick > 0.0:
 		return
 	_tick = 1.0
+	_read_public_url_file()
 	var now := Time.get_unix_time_from_system()
 	for id in rooms.keys():
 		var r: Dictionary = rooms[id]
@@ -99,6 +106,17 @@ func _process(dt: float) -> void:
 			print("A szoba nem indult el időben, leállítom: %s" % r.name)
 			OS.kill(int(r.pid))
 			_forget_room(id)
+
+
+func _read_public_url_file() -> void:
+	if public_url_file == "" or not FileAccess.file_exists(public_url_file):
+		return
+	var u := FileAccess.get_file_as_string(public_url_file).strip_edges()
+	if u != "" and not u.ends_with("/"):
+		u += "/"
+	if u != public_url and (u == "" or u.begins_with("http")):
+		public_url = u
+		print("Publikus link: ", public_url if public_url != "" else "(nincs)")
 
 
 func _forget_room(id: String) -> void:

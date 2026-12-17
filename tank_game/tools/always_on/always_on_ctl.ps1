@@ -28,10 +28,12 @@ function Stop-GuardAndChildren {
     Start-Sleep -Milliseconds 700
     if (Stop-TrackedProcess $ao.GodotPid) { $stopped = $true }
     if (Stop-TrackedProcess $ao.NgrokPid) { $stopped = $true }
+    if (Stop-TrackedProcess $ao.TunnelPid) { $stopped = $true }
     Start-Sleep -Milliseconds 400
     # Catch a child that was started just before the guard died.
     if (Stop-TrackedProcess $ao.GodotPid) { $stopped = $true }
     if (Stop-TrackedProcess $ao.NgrokPid) { $stopped = $true }
+    if (Stop-TrackedProcess $ao.TunnelPid) { $stopped = $true }
     return $stopped
 }
 
@@ -56,12 +58,17 @@ function New-InitialConfig {
         if ($null -ne $ngrokCommand) { $ngrokExe = $ngrokCommand.Source } else { $ngrokExe = '' }
     }
 
+    $tunnel = Get-TunnelKind $Existing
+    $cloudflaredExe = Find-Cloudflared $ao ([string](Get-ConfigValue $Existing 'cloudflared_exe' ''))
+
     return [pscustomobject]@{
         owner_token = $token
         http_port = $httpPort
         room_port_base = $roomPortBase
+        tunnel = $tunnel
         public_url = $publicUrl
         godot_exe = $godotExe
+        cloudflared_exe = $cloudflaredExe
         ngrok_exe = $ngrokExe
     }
 }
@@ -157,19 +164,21 @@ function Show-Status {
     }
     $guard = Get-ProcessFromPidFile $ao.GuardPid
     $godot = Get-ProcessFromPidFile $ao.GodotPid
-    $ngrok = Get-ProcessFromPidFile $ao.NgrokPid
+    $tunnelKind = Get-TunnelKind $cfg
+    $tunnelProc = Get-ProcessFromPidFile $ao.TunnelPid
+    if ($null -eq $tunnelProc) { $tunnelProc = Get-ProcessFromPidFile $ao.NgrokPid }
     $httpPort = [int](Get-ConfigValue $cfg 'http_port' 8060)
     $roomPortBase = [int](Get-ConfigValue $cfg 'room_port_base' 9100)
     Write-Output ('Guard : ' + $(if ($null -ne $guard) { 'running (pid ' + $guard.Id + ')' } else { 'not running' }))
     Write-Output ('Godot : ' + $(if ($null -ne $godot) { 'running (pid ' + $godot.Id + ')' } else { 'not running' }))
-    Write-Output ('Ngrok : ' + $(if ($null -ne $ngrok) { 'running (pid ' + $ngrok.Id + ')' } else { 'not tracked (an external agent may be used)' }))
+    Write-Output ('Tunnel: ' + $tunnelKind + ', ' + $(if ($null -ne $tunnelProc) { 'running (pid ' + $tunnelProc.Id + ')' } else { 'not running' }))
     Write-Output ('Local : http://127.0.0.1:{0}/  (listening={1})' -f $httpPort, (Test-PortListening $httpPort))
     Write-Output ('Rooms : local game servers from port {0} (one per open room)' -f $roomPortBase)
     $profileDir = Join-Path $ao.DataDir 'profiles'
     $profileCount = 0
     if (Test-Path -LiteralPath $profileDir) { $profileCount = @(Get-ChildItem -LiteralPath $profileDir -Filter '*.json').Count }
     Write-Output ('Data  : {0}  (profiles: {1})' -f $ao.DataDir, $profileCount)
-    $live = Get-NgrokPublicUrl $httpPort
+    $live = Get-TunnelPublicUrl $cfg $httpPort
     if ($live) {
         Write-Output ('Public: ' + $live)
     } else {
@@ -194,7 +203,10 @@ try {
             if (-not (Test-Path -LiteralPath $cfg.godot_exe)) {
                 throw ('Godot executable not found: ' + $cfg.godot_exe)
             }
-            if ([string]::IsNullOrWhiteSpace($cfg.ngrok_exe)) {
+            if ($cfg.tunnel -eq 'cloudflare' -and [string]::IsNullOrWhiteSpace($cfg.cloudflared_exe)) {
+                Write-Output ('Warning: cloudflared was not found (expected at ' + $ao.CloudflaredLocal + '). The local web client will still work.')
+            }
+            if ($cfg.tunnel -eq 'ngrok' -and [string]::IsNullOrWhiteSpace($cfg.ngrok_exe)) {
                 Write-Output 'Warning: ngrok was not found. The local web client will still work.'
             }
             Ensure-GameReady $cfg.godot_exe
@@ -206,16 +218,16 @@ try {
 
             $publicUrl = ''
             for ($i = 0; $i -lt 40; $i++) {
-                $publicUrl = Get-NgrokPublicUrl ([int]$cfg.http_port)
+                $publicUrl = Get-TunnelPublicUrl $cfg ([int]$cfg.http_port)
                 if ($publicUrl) { break }
                 Start-Sleep -Milliseconds 500
                 $cfg = Read-AlwaysOnConfig $ao
             }
-            if (-not $publicUrl) {
+            if (-not $publicUrl -and $cfg.tunnel -eq 'ngrok') {
                 $publicUrl = Get-ConfiguredPublicUrl
             }
             if (-not $publicUrl) {
-                Write-Output 'Warning: no public ngrok URL yet. Check the ngrok logs; the local client works.'
+                Write-Output 'Warning: no public URL yet. Check the tunnel logs; the local client works.'
             }
             Write-Output 'Install complete. The server starts automatically at logon.'
             Write-Output 'Owner client: use the "Acelvihar" desktop shortcut.'
